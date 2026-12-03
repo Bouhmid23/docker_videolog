@@ -31,7 +31,7 @@ Côté portail, les mêmes règles masquent les pages (`RequireRole` dans `App.t
 | Annuaire | `/v1/directory/organizations`, `/v1/sports` | clubs et coachs publics pour le mobile |
 | Sessions live | `/v1/orgs/{org_id}/sessions` | créer, lire, `PATCH /{room}/participants` (ajouter/retirer, organisateur toujours conservé, refusé si terminée), `finish`, `telemetry`, `posture`, `alerts`, `markers` |
 | Live (mobile et web) | `/token`, `/rooms/{room}/lobby`, `/mobile/rooms` | jeton LiveKit, salle d'attente, liste des rooms |
-| Enregistrement | `/mobile/rooms/{room}/recording/start|stop`, `/webhook/livekit` | pilotés par le mobile ; le web n'affiche qu'un indicateur en lecture seule |
+| Enregistrement | `/mobile/rooms/{room}/recording/start|stop`, `/webhook/livekit` | pilotés par le mobile et par la page live du portail |
 | Activités | `/v1/orgs/{org_id}/activities` | import `.fit/.gpx/.tcx`, liste, détail, flux, recalcul, partage, commentaires, `convert-live/{room}` |
 | Planification | `/v1/orgs/{org_id}/workouts`, `/plans`, `/goals`, `/calendar` | modèles, séances planifiées, plans, objectifs |
 | Analyse | `/v1/orgs/{org_id}/analytics/*`, `/wellness`, `/coach/overview` | charge (PMC), meilleures puissances, bilans PDF |
@@ -41,5 +41,5 @@ Côté portail, les mêmes règles masquent les pages (`RequireRole` dans `App.t
 ## Conventions
 - Erreurs : `{"detail": "message en français"}` avec le code HTTP adapté (le portail affiche `detail`). 429 pour les limites (envoi d'e-mail : 1 par minute ; demandes d'adhésion : 10 par heure).
 - Dates en UTC ISO 8601.
-- Règle produit : **ne jamais appeler `recording/start` ni `recording/stop` depuis le web**.
+- Enregistrement : `recording/start` et `recording/stop` sont appelés par le mobile **et** par la page live du portail (bouton REC, réservé à `can_control_recording`). Aujourd'hui un seul enregistrement « salle entière » (RoomComposite) est possible par session ; l'enregistrement par participant est en cours de conception.
 - Tout changement d'API doit être couvert par un test dans `mongo-writer/tests/` (MongoDB simulé).
