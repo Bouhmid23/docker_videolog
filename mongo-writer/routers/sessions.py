@@ -1,4 +1,5 @@
 """Routes /v1/orgs/{org_id}/sessions : création, liste et exploitation des sessions par organisation."""
+import base64
 from datetime import UTC, datetime, timedelta
 import logging
 import os
@@ -21,6 +22,7 @@ from db import (
     markers_col,
     memberships_col,
     orgs_col,
+    postures_col,
     recs,
     rooms,
     sess,
@@ -474,6 +476,82 @@ async def get_session_telemetry(
             "bearing": bearing,
         })
     return samples
+
+
+POSTURE_RETENTION_DAYS = max(1, int(os.environ.get("POSTURE_TTL_DAYS", "30")))
+POSTURE_BUCKET_MS = 2000
+
+
+def _as_utc(value: Any) -> datetime | None:
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+@router.get("/{room_name}/posture")
+async def get_session_posture(
+    org_id: str,
+    room_name: str,
+    participant: str | None = None,
+    from_ts: float | None = Query(None, ge=0),
+    to_ts: float | None = Query(None, ge=0),
+    ctx: OrgContext = Depends(require_org_role("owner", "admin", "coach", "athlete")),
+):
+    """Paquets de pose bruts (v7, base64) pour rejouer l'avatar. Conservés POSTURE_RETENTION_DAYS jours."""
+    session = await _get_authorized_session(org_id, room_name, ctx)
+
+    reference = (
+        _as_utc(session.get("finished_at"))
+        or _as_utc(session.get("updated_at"))
+        or _as_utc(session.get("created_at"))
+    )
+    expires_at = reference + timedelta(days=POSTURE_RETENTION_DAYS) if reference else None
+    expired = bool(expires_at and datetime.now(UTC) > expires_at)
+
+    query: dict[str, Any] = {"room_name": room_name}
+    if ctx.role == "athlete":
+        query["participant"] = _participant_identity_filter(ctx.account.uid)
+    elif participant:
+        query["participant"] = _participant_identity_filter(participant)
+    if from_ts is not None or to_ts is not None:
+        bucket_range: dict[str, int] = {}
+        if from_ts is not None:
+            bucket_range["$gte"] = int(from_ts // POSTURE_BUCKET_MS)
+        if to_ts is not None:
+            bucket_range["$lte"] = int(to_ts // POSTURE_BUCKET_MS)
+        query["bucket"] = bucket_range
+
+    docs = await postures_col.find(query, {"_id": 0}).sort("bucket", 1).to_list(length=20_000)
+
+    packets: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for d in docs:
+        who = str(d.get("participant", "")).split(":", 1)[0]
+        for p in d.get("packets") or []:
+            ts = float(p.get("ts", 0.0))
+            if (from_ts is not None and ts < from_ts) or (to_ts is not None and ts > to_ts):
+                continue
+            key = f"{d.get('participant')}|{p.get('id')}"
+            if key in seen:   # paquet écrit deux fois après un crash entre l'écriture et l'ACK
+                continue
+            seen.add(key)
+            packets.append({
+                "server_ts": ts,
+                "participant": who,
+                "packet_b64": base64.b64encode(bytes(p["b"])).decode("ascii"),
+            })
+    packets.sort(key=lambda p: p["server_ts"])
+    return {
+        "retention_days": POSTURE_RETENTION_DAYS,
+        "expires_at": expires_at.isoformat() if expires_at else None,
+        "expired": expired,
+        "packets": packets,
+    }
 
 
 @router.get("/{room_name}/alerts")

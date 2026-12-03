@@ -496,3 +496,38 @@ def test_decode_binary_packet_v2_and_v3():
     assert dec_v3["speed"] == 35.0
     assert dec_v3["bearing"] == 315
     assert dec_v3["power_w"] == 285
+
+
+# ── Posture : paquets bruts conservés pour le replay de l'avatar ─────────────
+
+def _data_packet(topic: str, data: bytes, identity: str = "uid_athlete"):
+    return MagicMock(topic=topic, data=data, participant=MagicMock(identity=identity))
+
+
+@pytest.mark.asyncio
+async def test_posture_packet_is_pushed_raw_to_posture_stream():
+    raw = bytes([7]) + bytes(274)
+    await agent.on_data_received("room-a", _data_packet("posture", raw))
+
+    agent.redis_client.xadd.assert_awaited_once()
+    args, kwargs = agent.redis_client.xadd.await_args
+    assert args[0] == agent.POSTURE_STREAM_KEY
+    event = args[1]
+    assert event["room_name"] == "room-a"
+    assert event["participant"] == "uid_athlete"
+    assert float(event["server_ts"]) > 0
+    import base64
+    assert base64.b64decode(event["packet_b64"]) == raw
+    assert kwargs["maxlen"] == agent.POSTURE_STREAM_MAXLEN
+
+
+@pytest.mark.asyncio
+async def test_posture_redis_failure_does_not_raise():
+    agent.redis_client.xadd.side_effect = RuntimeError("redis down")
+    await agent.on_data_received("room-a", _data_packet("posture", bytes(275)))
+
+
+@pytest.mark.asyncio
+async def test_other_topics_are_still_ignored():
+    await agent.on_data_received("room-a", _data_packet("marker", b"{}"))
+    agent.redis_client.xadd.assert_not_awaited()

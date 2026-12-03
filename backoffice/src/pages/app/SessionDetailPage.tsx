@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ActionIcon,
   Alert,
@@ -29,6 +29,7 @@ import { useAuth } from "../../auth/AuthProvider";
 import { AlertsPanel } from "../../components/analysis/AlertsPanel";
 import { MarkersPanel } from "../../components/analysis/MarkersPanel";
 import { StreamChart } from "../../components/analysis/StreamChart";
+import { ReplayAvatarPanel } from "../../components/analysis/ReplayAvatarPanel";
 import { SyncedGpsMap } from "../../components/analysis/SyncedGpsMap";
 import { SyncedVideoPlayer } from "../../components/analysis/SyncedVideoPlayer";
 import { extractGpsFromTelemetry } from "../../components/analysis/gpsUtils";
@@ -37,6 +38,7 @@ import {
   formatPtsWithTenths,
 } from "../../components/analysis/timeUtils";
 import { ApiError, apiFetch } from "../../lib/api";
+import { usePostureReplay } from "../../lib/usePostureReplay";
 import type {
   CoachMarker,
   SessionAlert,
@@ -348,6 +350,46 @@ export function SessionDetailPage() {
     ];
   }, [session]);
 
+  const postureParticipant = selectedParticipant || participantOptions[1]?.value || null;
+  const videoStartMs = useMemo(() => {
+    const ms = activeRecording?.video_started_at
+      ? new Date(activeRecording.video_started_at).getTime()
+      : NaN;
+    return Number.isFinite(ms) ? ms : null;
+  }, [activeRecording?.video_started_at]);
+  const posture = usePostureReplay({
+    orgId,
+    roomName,
+    participant: postureParticipant,
+    videoStartMs,
+    currentTimeMs,
+  });
+
+  let postureNote: ReactNode = null;
+  if (videoStartMs == null) {
+    postureNote = <Text size="xs" c="dimmed">Pose indisponible : début de la vidéo inconnu.</Text>;
+  } else if (posture.packets.length === 0 && posture.expired) {
+    postureNote = (
+      <Alert color="orange" p="xs">
+        Les données de pose sont temporaires ({posture.retentionDays ?? 30} jours) : ce délai est dépassé,
+        l'avatar n'est plus disponible pour cette session.
+      </Alert>
+    );
+  } else if (posture.packets.length === 0 && !posture.loading) {
+    postureNote = (
+      <Text size="xs" c="dimmed">
+        {posture.failed ? "Impossible de charger la pose." : "Aucune pose enregistrée pour cette session."}
+      </Text>
+    );
+  } else if (posture.expiresAt) {
+    postureNote = (
+      <Text size="xs" c="dimmed">
+        Données de pose temporaires : conservées {posture.retentionDays ?? 30} jours, jusqu'au{" "}
+        {new Date(posture.expiresAt).toLocaleDateString("fr-FR")}.
+      </Text>
+    );
+  }
+
   if (sessionLoading) {
     return (
       <Center py="xl">
@@ -550,6 +592,8 @@ export function SessionDetailPage() {
 
         <Grid.Col span={{ base: 12, lg: 4 }}>
           <Stack gap="md">
+            <ReplayAvatarPanel packets={posture.packets} videoRef={videoRef} note={postureNote} />
+
             <SyncedGpsMap
               track={gpsTrack}
               currentTimeMs={currentTimeMs}
