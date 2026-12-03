@@ -11,6 +11,7 @@ import {
   Paper,
   Select,
   Stack,
+  Switch,
   Text,
   Textarea,
   TextInput,
@@ -36,6 +37,35 @@ export function MyProfilePage() {
   const isStaffRole =
     activeRole === "owner" || activeRole === "admin" || activeRole === "coach";
   const isAthlete = activeRole === "athlete" || (!isStaffRole && Boolean(ap));
+
+  const org = activeMembership?.organization;
+  const canEditVisibility = activeRole === "owner" || activeRole === "admin";
+  const [isPublic, setIsPublic] = useState<boolean>(org?.is_public !== false);
+  const [acceptingRequests, setAcceptingRequests] = useState<boolean>(
+    org?.accepting_join_requests !== false
+  );
+  useEffect(() => {
+    setIsPublic(org?.is_public !== false);
+    setAcceptingRequests(org?.accepting_join_requests !== false);
+  }, [org?.id, org?.is_public, org?.accepting_join_requests]);
+
+  const visibilityMutation = useMutation({
+    mutationFn: () =>
+      apiFetch(`/v1/orgs/${org?.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_public: isPublic, accepting_join_requests: isPublic && acceptingRequests }),
+      }),
+    onSuccess: async () => {
+      await refreshMe();
+      notifications.show({ color: "green", message: "Visibilité mise à jour." });
+    },
+    onError: (err) => {
+      notifications.show({
+        color: "red",
+        message: err instanceof ApiError ? err.detail : "Erreur lors de la sauvegarde.",
+      });
+    },
+  });
 
   const leaveOrgMutation = useMutation({
     mutationFn: (targetOrgId: string) =>
@@ -368,6 +398,35 @@ export function MyProfilePage() {
 
       {isAthlete && activeMembership?.org_id && me?.uid && (
         <ThresholdsCard orgId={activeMembership.org_id} uid={me.uid} />
+      )}
+
+      {canEditVisibility && org && (
+        <Paper withBorder radius="md" p="md">
+          <Title order={4} mb="xs">
+            Visibilité dans l'application
+          </Title>
+          <Text size="xs" c="dimmed" mb="md">
+            Choisissez si les sportifs de l'application peuvent trouver « {org.name} » et demander à la rejoindre.
+          </Text>
+          <Stack gap="sm">
+            <Switch
+              label="Apparaître dans l'annuaire"
+              checked={isPublic}
+              onChange={(e) => setIsPublic(e.currentTarget.checked)}
+            />
+            <Switch
+              label="Accepter les demandes d'adhésion"
+              checked={isPublic && acceptingRequests}
+              disabled={!isPublic}
+              onChange={(e) => setAcceptingRequests(e.currentTarget.checked)}
+            />
+            <Group justify="flex-end">
+              <Button loading={visibilityMutation.isPending} onClick={() => visibilityMutation.mutate()}>
+                Enregistrer
+              </Button>
+            </Group>
+          </Stack>
+        </Paper>
       )}
 
       {isStaffRole && (

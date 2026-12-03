@@ -73,6 +73,8 @@ class OnboardingIn(BaseModel):
     phone: str | None = Field(default=None, max_length=32)
     age_confirmed: bool  # obligatoire, sans valeur par défaut : le serveur exige un consentement explicite
     terms_accepted: bool
+    # Privé par défaut : le coach choisit d'apparaître dans l'annuaire de l'app mobile.
+    visible_in_directory: bool = False
 
     @field_validator("organization_name", "first_name", "last_name")
     @classmethod

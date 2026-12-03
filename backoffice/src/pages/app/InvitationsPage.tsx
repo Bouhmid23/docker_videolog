@@ -57,6 +57,18 @@ const REQ_STATUS_LABEL: Record<string, string> = {
   cancelled: "Annulée",
 };
 
+function ageFromBirthDate(raw?: string | null): number | null {
+  if (!raw) return null;
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return null;
+  const now = new Date();
+  let age = now.getFullYear() - d.getFullYear();
+  const beforeBirthday =
+    now.getMonth() < d.getMonth() || (now.getMonth() === d.getMonth() && now.getDate() < d.getDate());
+  if (beforeBirthday) age -= 1;
+  return age >= 0 && age < 120 ? age : null;
+}
+
 export function InvitationsPage() {
   const { activeMembership } = useAuth();
   const orgId = activeMembership?.org_id ?? "";
@@ -289,6 +301,14 @@ export function InvitationsPage() {
                               ))}
                             </Group>
                           ) : null}
+                          {(() => {
+                            const age = ageFromBirthDate(req.applicant?.athlete_profile?.birth_date);
+                            return age === null ? null : (
+                              <Text size="xs" c={age < 18 ? "orange" : "dimmed"} fw={age < 18 ? 600 : 400}>
+                                Âge : {age} ans{age < 18 ? " (mineur)" : ""}
+                              </Text>
+                            );
+                          })()}
                           {req.applicant?.athlete_profile?.sport && (
                             <Text size="xs" c="dimmed">
                               Profil : {formatSportLabel(req.applicant.athlete_profile.sport)}

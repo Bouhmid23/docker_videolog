@@ -11,6 +11,7 @@ import {
   Paper,
   SegmentedControl,
   Stack,
+  Switch,
   Text,
   TextInput,
   Title,
@@ -35,6 +36,7 @@ export function OnboardingPage() {
 
   const [accountType, setAccountType] = useState<OrgType>("club");
   const [creating, setCreating] = useState(false);
+  const [visibleInDirectory, setVisibleInDirectory] = useState(false);
   const [busyInvId, setBusyInvId] = useState<string | null>(null);
   const invitationsQuery = useQuery({
     queryKey: ["onboarding-invitations"],
@@ -119,6 +121,7 @@ export function OnboardingPage() {
       phone: phone.trim() || null,
       age_confirmed: ageConfirmed,
       terms_accepted: termsAccepted,
+      visible_in_directory: visibleInDirectory,
     };
     const postOnboarding = () =>
       apiFetch("/v1/me/onboarding", {
@@ -288,6 +291,13 @@ export function OnboardingPage() {
               label="Téléphone (optionnel)"
               value={phone}
               onChange={(e) => setPhone(e.currentTarget.value)}
+            />
+
+            <Switch
+              label="Apparaître dans l'annuaire de l'application"
+              description="Les sportifs pourront vous trouver et demander à vous rejoindre. Désactivé par défaut, modifiable à tout moment depuis votre profil."
+              checked={visibleInDirectory}
+              onChange={(e) => setVisibleInDirectory(e.currentTarget.checked)}
             />
 
             {!consentsGiven && (

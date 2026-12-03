@@ -207,19 +207,22 @@ async def send_join_request_decision_email(
     org_name: str,
     approved: bool,
     decision_note: str | None,
-    app_url: str,
 ) -> bool:
     """Notifie l'athlète mobile de l'acceptation ou du refus de sa demande d'adhésion."""
     status_word = "acceptée" if approved else "refusée"
     subject = f"Votre demande d'adhésion à {org_name} a été {status_word} — Videolog"
     note_txt = f'\nMessage du club/coach : "{decision_note}"\n' if decision_note else ""
+    next_step = (
+        "Ouvrez l'application Videolog sur votre téléphone : votre espace est prêt."
+        if approved
+        else "Vous pouvez envoyer une demande à une autre organisation depuis l'application Videolog."
+    )
     text_body = (
         f"Bonjour,\n\n"
         f"Votre demande d'adhésion à {org_name} sur Videolog a été {status_word}.{note_txt}\n"
-        f"Ouvrir Videolog : {app_url}\n"
+        f"{next_step}\n"
     )
     safe_org = html.escape(org_name)
-    safe_url = html.escape(app_url, quote=True)
     note_html = (
         f'<blockquote style="margin: 12px 0; padding: 12px 16px; background: #f1f3f5; border-left: 4px solid {"#2b8a3e" if approved else "#868e96"}; border-radius: 4px;">'
         f"{html.escape(decision_note)}</blockquote>"
@@ -232,11 +235,7 @@ async def send_join_request_decision_email(
   <h2 style="margin-bottom: 12px;">Demande d'adhésion {status_word}</h2>
   <p>Votre demande pour rejoindre <strong>{safe_org}</strong> a été <strong>{status_word}</strong>.</p>
   {note_html}
-  <p style="margin: 20px 0;">
-    <a href="{safe_url}" style="background-color: #1971c2; color: #ffffff; padding: 10px 18px; border-radius: 6px; text-decoration: none; display: inline-block; font-weight: 600;">
-      Ouvrir Videolog
-    </a>
-  </p>
+  <p style="margin: 20px 0;">{html.escape(next_step)}</p>
 </body>
 </html>"""
     return await _send_email(to_email, subject, text_body, html_body)

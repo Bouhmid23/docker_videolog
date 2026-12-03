@@ -86,3 +86,18 @@ async def test_accept_my_invitation_without_body_still_works_for_mobile(client, 
     mock_claims.update({"uid": "mob-1", "email": "mob@test.fr", "email_verified": True})
     pending = (await client.get("/v1/me/invitations")).json()["invitations"]
     assert (await client.post(f"/v1/me/invitations/{pending[0]['id']}/accept")).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("visible,expected", [(None, False), (True, True)])
+async def test_new_organization_is_private_unless_the_coach_chooses_otherwise(client, mock_claims, visible, expected):
+    mock_claims.update({"uid": f"own-{expected}", "email": f"o{expected}@club.fr", "email_verified": True})
+    payload = {"account_type": "solo_coach", "organization_name": "Coaching Test", "first_name": "A", "last_name": "B",
+              "age_confirmed": True, "terms_accepted": True}
+    if visible is not None:
+        payload["visible_in_directory"] = visible
+    r = await client.post("/v1/me/onboarding", json=payload)
+    assert r.status_code == 201
+    org = r.json()["organization"]
+    assert org["is_public"] is expected
+    assert org["accepting_join_requests"] is expected

@@ -617,7 +617,7 @@ async def approve_join_request(
             "title": f"Adhésion acceptée : {org.get('name', 'Organisation')}",
             "body": payload.decision_note
             or f"Votre demande pour rejoindre {org.get('name', 'cette organisation')} a été acceptée.",
-            "link": "/app",
+            "link": None,
             "read": False,
             "created_at": now,
         }
@@ -629,7 +629,6 @@ async def approve_join_request(
             org_name=org.get("name", "Videolog"),
             approved=True,
             decision_note=payload.decision_note,
-            app_url=f"{APP_PUBLIC_URL}/app",
         )
 
     return {
@@ -705,7 +704,6 @@ async def reject_join_request(
             org_name=org.get("name", "Videolog"),
             approved=False,
             decision_note=payload.decision_note,
-            app_url=f"{APP_PUBLIC_URL}/app",
         )
 
     return {
