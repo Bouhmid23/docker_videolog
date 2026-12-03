@@ -66,6 +66,9 @@ export function CoachPaletteOverlay({
   mirrorRef.current = mirrorVideo;
   const toolBallRef = useRef(toolBall);
   toolBallRef.current = toolBall;
+  // onSent change à chaque rendu du parent : en dépendance de l'effet du clic, il l'arrêtait en pleine animation.
+  const onSentRef = useRef(onSent);
+  onSentRef.current = onSent;
 
   const imageBox = useCallback(() => {
     const stage = stageRef.current;
@@ -158,7 +161,7 @@ export function CoachPaletteOverlay({
 
       const text = JSON.stringify(msg);
       const bytes = new TextEncoder().encode(text);
-      onSent(bytes, text, TOPIC);
+      onSentRef.current(bytes, text, TOPIC);
       room.localParticipant
         .publishData(bytes, {
           reliable: true,
@@ -172,8 +175,9 @@ export function CoachPaletteOverlay({
     return () => {
       stage.removeEventListener("click", onStageClick);
       cancelAnimationFrame(rafRef.current);
+      rafRef.current = 0;   // sinon « if (!rafRef.current) » bloque tout redémarrage de l'animation
     };
-  }, [drawBalls, identity, imageBox, onSent, roomRef, stageRef]);
+  }, [drawBalls, identity, imageBox, roomRef, stageRef]);
 
   useEffect(() => {
     const stage = stageRef.current;
