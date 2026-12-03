@@ -1,12 +1,19 @@
 """Routes /v1/me : profil utilisateur, onboarding club/coach privé et profil sportif."""
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+import os
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from auth_firebase import Account, current_account, require_verified_email
+from auth_firebase import (
+    Account,
+    current_account,
+    generate_verification_link,
+    require_verified_email,
+)
 import db as db_mod
-from db import memberships_col, orgs_col, users_col
+from db import memberships_col, orgs_col, users_col, verification_emails_col
+from mailer import send_verification_email, smtp_configured
 from models import (
     AthleteProfileIn,
     CoachProfileIn,
@@ -16,6 +23,9 @@ from models import (
 )
 
 router = APIRouter(prefix="/v1/me", tags=["accounts"])
+
+APP_PUBLIC_URL = os.environ.get("APP_PUBLIC_URL", "https://app.videolog.app").rstrip("/")
+VERIFICATION_COOLDOWN_S = 60
 
 
 def _serialize_dt(value):
@@ -438,3 +448,41 @@ async def update_coach_profile(
     )
     saved = await users_col.find_one({"_id": account.uid})
     return {"user": _serialize_user(saved)}
+
+
+@router.post("/verification-email")
+async def send_my_verification_email(account: Account = Depends(current_account)):
+    """Envoie l'e-mail de confirmation d'adresse par notre SMTP (une fois par minute au plus)."""
+    if account.email_verified:
+        return {"status": "already_verified"}
+    if not account.email:
+        raise HTTPException(status_code=400, detail="Aucune adresse e-mail sur ce compte.")
+    if not smtp_configured():
+        raise HTTPException(status_code=503, detail="L'envoi d'e-mails n'est pas configuré.")
+
+    now = datetime.now(UTC)
+    last = await verification_emails_col.find_one({"_id": account.uid})
+    last_at = last.get("sent_at") if last else None
+    if isinstance(last_at, datetime):
+        if last_at.tzinfo is None:
+            last_at = last_at.replace(tzinfo=UTC)
+        wait = VERIFICATION_COOLDOWN_S - (now - last_at).total_seconds()
+        if wait > 0:
+            raise HTTPException(
+                status_code=429,
+                detail="Veuillez patienter quelques instants avant de renvoyer l'e-mail.",
+                headers={"Retry-After": str(int(wait) + 1)},
+            )
+    await verification_emails_col.update_one(
+        {"_id": account.uid}, {"$set": {"sent_at": now}}, upsert=True
+    )
+
+    try:
+        link = await generate_verification_link(account.email, f"{APP_PUBLIC_URL}/verify-email")
+        sent = await send_verification_email(account.email, link)
+    except Exception:
+        sent = False
+    if not sent:
+        await verification_emails_col.delete_one({"_id": account.uid})   # pas de délai d'attente après un échec
+        raise HTTPException(status_code=502, detail="Impossible d'envoyer l'e-mail de confirmation.")
+    return {"status": "sent"}

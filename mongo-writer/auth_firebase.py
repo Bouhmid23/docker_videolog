@@ -260,3 +260,17 @@ def can_control_recording(account: Account, room: dict) -> bool:
         if account.uid in (room.get("recording_operator_uids") or []):
             return True
     return False
+
+
+async def generate_verification_link(email: str, continue_url: str) -> str:
+    """Lien de vérification d'e-mail signé par Firebase (envoyé ensuite par notre SMTP)."""
+    from firebase_admin import auth
+
+    firebase_app = _firebase_app()
+    settings = auth.ActionCodeSettings(url=continue_url, handle_code_in_app=False)
+    return await asyncio.to_thread(
+        auth.generate_email_verification_link,
+        email,
+        action_code_settings=settings,
+        app=firebase_app,
+    )
