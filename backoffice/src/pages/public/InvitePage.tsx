@@ -24,7 +24,7 @@ import {
 import { useNavigate, useParams } from "react-router-dom";
 import { useAuth } from "../../auth/AuthProvider";
 import { ApiError, apiFetch } from "../../lib/api";
-import { ROLE_LABELS } from "../../lib/constants";
+import { ANDROID_APP_URL, ROLE_LABELS } from "../../lib/constants";
 import { auth, googleProvider } from "../../lib/firebase";
 
 interface InvitationPreview {
@@ -32,6 +32,8 @@ interface InvitationPreview {
   org_type: string;
   role: string;
   masked_email: string;
+  email: string;
+  account_exists: boolean;
   expires_at: string;
 }
 
@@ -52,6 +54,7 @@ export function InvitePage() {
   const [ageConfirmed, setAgeConfirmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [joined, setJoined] = useState(false);
 
   useEffect(() => {
     if (!token) return;
@@ -59,6 +62,8 @@ export function InvitePage() {
     apiFetch<InvitationPreview>(`/v1/invitations/${token}`, { skipAuth: true })
       .then((data) => {
         setPreview(data);
+        setEmail(data.email);
+        setMode(data.account_exists ? "login" : "register");
         setPreviewError(null);
       })
       .catch((err) => {
@@ -79,8 +84,14 @@ export function InvitePage() {
         age_confirmed: true,
       }),
     });
+    await auth.currentUser?.getIdToken(true);
     await refreshMe();
-    navigate("/app/profile", { replace: true });
+    // Un sportif suit ses séances dans l'application mobile : on lui explique la suite.
+    if (preview?.role === "athlete") {
+      setJoined(true);
+    } else {
+      navigate("/app", { replace: true });
+    }
   };
 
   const handleAcceptLoggedIn = async () => {
@@ -177,6 +188,40 @@ export function InvitePage() {
     );
   }
 
+  if (joined) {
+    return (
+      <Container size={480} my={50}>
+        <Paper withBorder shadow="sm" p={30} radius="md">
+          <Stack>
+            <Title order={3} ta="center">
+              Vous faites partie de {preview.org_name}
+            </Title>
+            <Text size="sm" ta="center">
+              Vos séances se suivent dans l'application Videolog. Installez-la sur votre
+              téléphone Android, puis connectez-vous avec <strong>{preview.email}</strong>.
+            </Text>
+            {ANDROID_APP_URL ? (
+              <Button component="a" href={ANDROID_APP_URL} fullWidth>
+                Télécharger l'application Android
+              </Button>
+            ) : (
+              <Alert color="blue" variant="light">
+                Demandez le lien de l'application à votre coach.
+              </Alert>
+            )}
+            <Button variant="subtle" color="gray" onClick={() => navigate("/app", { replace: true })}>
+              Continuer sur le portail
+            </Button>
+          </Stack>
+        </Paper>
+      </Container>
+    );
+  }
+
+  const wrongAccount =
+    Boolean(firebaseUser?.email) &&
+    firebaseUser!.email!.toLowerCase() !== preview.email.toLowerCase();
+
   return (
     <Container size={480} my={50}>
       <Title ta="center" fw={700}>
@@ -190,7 +235,7 @@ export function InvitePage() {
       <Paper withBorder shadow="sm" p={30} mt={24} radius="md">
         <Stack>
           <Text size="xs" c="dimmed">
-            Adresse invitée : <strong>{preview.masked_email}</strong>
+            Adresse invitée : <strong>{preview.email}</strong>
           </Text>
 
           {error && (
@@ -207,12 +252,22 @@ export function InvitePage() {
 
           {firebaseUser ? (
             <Stack>
-              <Alert color="blue" variant="light">
-                Connecté en tant que <strong>{firebaseUser.email}</strong>.
-              </Alert>
-              <Button onClick={handleAcceptLoggedIn} loading={submitting}>
-                Accepter l'invitation
-              </Button>
+              {wrongAccount ? (
+                <Alert color="orange" variant="light">
+                  Cette invitation est destinée à <strong>{preview.email}</strong>, mais vous êtes
+                  connecté avec <strong>{firebaseUser.email}</strong>. Changez de compte pour
+                  continuer.
+                </Alert>
+              ) : (
+                <>
+                  <Alert color="blue" variant="light">
+                    Connecté en tant que <strong>{firebaseUser.email}</strong>.
+                  </Alert>
+                  <Button onClick={handleAcceptLoggedIn} loading={submitting}>
+                    Accepter l'invitation
+                  </Button>
+                </>
+              )}
               <Button variant="subtle" color="gray" onClick={logout}>
                 Changer de compte
               </Button>
@@ -264,8 +319,9 @@ export function InvitePage() {
                     label="Adresse e-mail invitée"
                     type="email"
                     required
+                    readOnly
                     value={email}
-                    onChange={(e) => setEmail(e.currentTarget.value)}
+                    description="Cette invitation est liée à cette adresse."
                   />
                   <PasswordInput
                     label={

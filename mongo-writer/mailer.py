@@ -45,12 +45,28 @@ async def send_invitation_email(
         f"{inviter_name} vous invite à rejoindre {org_name} sur Videolog en tant que {role_label}.\n\n"
         f"Ouvrez ce lien pour créer ou relier votre compte (valable 7 jours) :\n"
         f"{invite_url}\n\n"
-        f"Videolog est réservé aux personnes âgées de 15 ans et plus.\n"
+        + (
+            ""
+            if role == "coach"
+            else "Ensuite, installez l'application Videolog sur votre téléphone Android et "
+            "connectez-vous avec cette même adresse e-mail.\n\n"
+        )
+        + "Videolog est réservé aux personnes âgées de 15 ans et plus.\n"
     )
 
     safe_org = html.escape(org_name)
     safe_inviter = html.escape(inviter_name)
     safe_url = html.escape(invite_url, quote=True)
+
+    app_hint = (
+        ""
+        if role == "coach"
+        else (
+            '<p style="font-size: 13px; color: #495057;">Après avoir accepté, installez '
+            "l'application Videolog sur votre téléphone Android et connectez-vous avec cette "
+            "même adresse e-mail.</p>"
+        )
+    )
 
     html_body = f"""<!DOCTYPE html>
 <html lang="fr">
@@ -66,6 +82,7 @@ async def send_invitation_email(
     Si le bouton ne fonctionne pas, copiez ce lien dans votre navigateur :<br>
     <a href="{safe_url}">{safe_url}</a>
   </p>
+  {app_hint}
   <hr style="border: none; border-top: 1px solid #e9ecef; margin: 24px 0;">
   <p style="font-size: 12px; color: #868e96;">
     Ce lien expire dans 7 jours. L'inscription est réservée aux personnes âgées de 15 ans et plus.

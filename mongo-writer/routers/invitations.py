@@ -300,10 +300,17 @@ async def preview_invitation(token: str):
     inv = await invitations_col.find_one({"token_hash": _hash_token(token)})
     inv = _ensure_invitation_usable(inv)
     org = await orgs_col.find_one({"_id": inv["org_id"]})
+    # Le jeton (secret de 32 octets envoyé uniquement à cette adresse) donne droit à l'adresse
+    # complète : le formulaire la préremplit et la verrouille, et on sait s'il faut se connecter.
+    existing = await users_col.find_one(
+        {"email": {"$regex": "^" + re.escape(inv["email"]) + "$", "$options": "i"}}, {"_id": 1}
+    )
     return {
         "org_name": (org or {}).get("name", "Organisation"),
         "org_type": (org or {}).get("type", "club"),
         "role": inv["role"],
+        "email": inv["email"],
+        "account_exists": existing is not None,
         "masked_email": _mask_email(inv["email"]),
         "expires_at": inv["expires_at"].isoformat()
         if isinstance(inv.get("expires_at"), datetime)

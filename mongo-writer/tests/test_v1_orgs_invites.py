@@ -42,6 +42,8 @@ async def test_invitation_lifecycle_and_solo_coach_restriction(client, mock_clai
     prev = await client.get(f"/v1/invitations/{token}")
     assert prev.status_code == 200
     assert prev.json()["masked_email"] == "a***@test.fr"
+    assert prev.json()["email"] == "athlete1@test.fr"  # préremplie et verrouillée dans le formulaire
+    assert prev.json()["account_exists"] is False
     assert prev.json()["role"] == "athlete"
 
     # Mauvais e-mail -> 403

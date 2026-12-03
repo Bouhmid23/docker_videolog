@@ -16,7 +16,7 @@ Connexion Google : l'adresse est considérée vérifiée par Firebase, on passe 
 ## 2. Invitation d'un coach ou d'un athlète
 1. Un propriétaire/admin crée l'invitation (`POST /v1/orgs/{org}/invitations`) : rôle, groupes, e-mail. Un jeton aléatoire est généré, seul son hachage est stocké. Valable 7 jours.
 2. Envoi par SMTP (`mailer.send_invitation_email`) ; **sans SMTP configuré, le portail affiche le lien à transmettre à la main**.
-3. L'invité ouvre `/invite/<jeton>` (`InvitePage`) : aperçu public (nom de l'organisation, rôle, e-mail masqué), puis connexion ou création de compte.
+3. L'invité ouvre `/invite/<jeton>` (`InvitePage`) : l'aperçu public donne l'adresse invitée (préremplie et verrouillée) et `account_exists` (présélectionne « J'ai déjà un compte »). Connecté avec une autre adresse : message et « Changer de compte ». Un sportif voit ensuite « Téléchargez l'application Android » (lien `VITE_ANDROID_APP_URL`) ; un coach arrive sur le portail. L'app mobile affiche aussi les invitations en attente à la connexion (`GET /v1/me/invitations`) : `docs/SPEC-MOBILE-INVITATIONS.md`.
 4. `POST /v1/invitations/{jeton}/accept` : l'adresse du compte doit être **la même** que celle invitée (sinon 403). L'e-mail est marqué vérifié, l'appartenance est créée avec le rôle et les groupes.
 5. Si l'utilisateur a déjà un compte, l'invitation apparaît aussi en bannière dans `AppLayout` (`/v1/me/invitations`, accepter ou refuser).
 6. Le propriétaire peut renvoyer ou révoquer une invitation en attente (confirmation par modale).

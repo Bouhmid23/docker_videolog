@@ -300,3 +300,6 @@ export function computeAge(birthDateIso: string): number | null {
   }
   return age;
 }
+
+/** Lien de téléchargement de l'application Android (APK), à renseigner via VITE_ANDROID_APP_URL. */
+export const ANDROID_APP_URL: string = (import.meta.env.VITE_ANDROID_APP_URL as string | undefined) ?? "";
