@@ -36,6 +36,7 @@ Méthode proposée : pour chaque parcours de [06-WORKFLOWS.md](06-WORKFLOWS.md),
 - **P2** : CI : le lint Python (`ruff`) ne couvre que quelques fichiers ; `npm run typecheck` ne vérifie pas `src`. Corriger le script (`tsc -b --noEmit` ou équivalent) pour que la CI attrape les erreurs de types.
 - **P2** : `backoffice/tsconfig.app.tsbuildinfo` est versionné alors qu'il est généré : le retirer du dépôt.
 - **P2** : le déploiement est manuel (pull + build sur le VPS). Documenter une procédure de retour arrière testée ; envisager un déploiement par la CI.
+- **P2** : désactiver le site nginx `meet.videolog.app` (POC abandonné) et son certificat.
 - **P3** : le service `dashboard` (profil `legacy`) et le dossier `caddy/` sont probablement morts.
 
 ## Tests

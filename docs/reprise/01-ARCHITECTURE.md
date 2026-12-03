@@ -39,7 +39,8 @@ Le dépôt contient un `caddy/Caddyfile` (profil `proxy`) prévu à l'origine, *
 | `api.videolog.app` | API pour le mobile (`127.0.0.1:8001`) ; Basic Auth sur la racine, désactivée pour `/token`, `/health`, `/mobile/`, `/v1/`, `/rooms/` (fichier `/etc/nginx/.htpasswd-videolog`) |
 | `livekit.videolog.app` | signalisation LiveKit |
 | `s3.videolog.app` et `minio.videolog.app` | MinIO (`MINIO_PUBLIC_URL=https://s3.videolog.app`) |
-| `meet.videolog.app`, `vroom.videolog.app` | autres sites hébergés sur ce VPS (`vroom` = banc de test de l'avatar, dossier `/var/www/vroom`) ; hors périmètre de ce dépôt |
+| `meet.videolog.app` | ancien POC de Bouhmid, **inutile** : à désactiver (site nginx `meet.videolog.app.conf`) |
+| `vroom.videolog.app` | banc de test de l'avatar (dossier `/var/www/vroom`), hors périmètre de ce dépôt |
 
 Autres écarts avec le dépôt, constatés sur le VPS :
 - `docker-compose.override.yml` (non versionné, dans `~/docker_videolog`) : republie le conteneur `backoffice` sur `127.0.0.1:3002` pour nginx.
