@@ -14,6 +14,7 @@ import { LoginPage } from "./pages/public/LoginPage";
 import { SignupPage } from "./pages/public/SignupPage";
 import { ForgotPasswordPage } from "./pages/public/ForgotPasswordPage";
 import { VerifyEmailPage } from "./pages/public/VerifyEmailPage";
+import { AuthActionPage } from "./pages/public/AuthActionPage";
 import { InvitePage } from "./pages/public/InvitePage";
 import { OnboardingPage } from "./pages/onboarding/OnboardingPage";
 import { DashboardPage } from "./pages/app/DashboardPage";
@@ -88,6 +89,7 @@ export default function App() {
             >
               <Routes>
                 <Route path="/login" element={<LoginPage />} />
+                <Route path="/auth/action" element={<AuthActionPage />} />
                 <Route path="/signup" element={<SignupPage />} />
                 <Route path="/forgot-password" element={<ForgotPasswordPage />} />
                 <Route path="/invite/:token" element={<InvitePage />} />

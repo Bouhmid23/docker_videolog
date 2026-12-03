@@ -130,7 +130,7 @@ async def test_verification_email_sent_by_smtp_with_cooldown(client, mock_claims
     sent = []
 
     async def fake_link(email, continue_url):
-        return f"https://fb.test/action?e={email}&c={continue_url}"
+        return f"https://fb.test/action?e={email}&oobCode=abc123&c={continue_url}"
 
     async def fake_send(to_email, verify_url):
         sent.append((to_email, verify_url))
@@ -145,7 +145,7 @@ async def test_verification_email_sent_by_smtp_with_cooldown(client, mock_claims
     assert r.status_code == 200 and r.json() == {"status": "sent"}
     assert len(sent) == 1
     assert sent[0][0] == "coach@club.fr"
-    assert "/verify-email" in sent[0][1]
+    assert sent[0][1].endswith("/auth/action?mode=verifyEmail&oobCode=abc123")
 
     r2 = await client.post("/v1/me/verification-email")   # trop tôt
     assert r2.status_code == 429
