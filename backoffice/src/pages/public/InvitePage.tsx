@@ -52,9 +52,14 @@ export function InvitePage() {
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [ageConfirmed, setAgeConfirmed] = useState(false);
+  const [termsAccepted, setTermsAccepted] = useState(false);
+  const [needConsent, setNeedConsent] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [joined, setJoined] = useState(false);
+
+  // Un compte existant a déjà donné son âge et accepté les CGU : on ne les redemande qu'aux nouveaux.
+  const showConsents = needConsent || (!firebaseUser && !(preview?.account_exists ?? false));
 
   useEffect(() => {
     if (!token) return;
@@ -81,7 +86,8 @@ export function InvitePage() {
       body: JSON.stringify({
         first_name: firstName.trim() || undefined,
         last_name: lastName.trim() || undefined,
-        age_confirmed: true,
+        age_confirmed: ageConfirmed,
+        terms_accepted: termsAccepted,
       }),
     });
     await auth.currentUser?.getIdToken(true);
@@ -95,8 +101,12 @@ export function InvitePage() {
   };
 
   const handleAcceptLoggedIn = async () => {
-    if (!ageConfirmed) {
+    if (showConsents && !ageConfirmed) {
       setError("L'accès est réservé aux personnes âgées de 15 ans et plus.");
+      return;
+    }
+    if (showConsents && !termsAccepted) {
+      setError("Veuillez accepter les conditions générales d'utilisation.");
       return;
     }
     setError(null);
@@ -104,6 +114,7 @@ export function InvitePage() {
     try {
       await acceptInvitation();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 422) setNeedConsent(true);
       setError(err instanceof ApiError ? err.detail : "Impossible d'accepter l'invitation.");
     } finally {
       setSubmitting(false);
@@ -113,8 +124,12 @@ export function InvitePage() {
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!ageConfirmed) {
+    if (showConsents && !ageConfirmed) {
       setError("L'accès est réservé aux personnes âgées de 15 ans et plus.");
+      return;
+    }
+    if (showConsents && !termsAccepted) {
+      setError("Veuillez accepter les conditions générales d'utilisation.");
       return;
     }
     if (mode === "register" && password.length < 12) {
@@ -148,8 +163,12 @@ export function InvitePage() {
   };
 
   const handleGoogle = async () => {
-    if (!ageConfirmed) {
+    if (showConsents && !ageConfirmed) {
       setError("L'accès est réservé aux personnes âgées de 15 ans et plus.");
+      return;
+    }
+    if (showConsents && !termsAccepted) {
+      setError("Veuillez accepter les conditions générales d'utilisation.");
       return;
     }
     setError(null);
@@ -244,11 +263,20 @@ export function InvitePage() {
             </Alert>
           )}
 
-          <Checkbox
-            label="Je certifie avoir au moins 15 ans révolus"
-            checked={ageConfirmed}
-            onChange={(e) => setAgeConfirmed(e.currentTarget.checked)}
-          />
+          {showConsents && (
+            <>
+              <Checkbox
+                label="Je certifie avoir au moins 15 ans révolus"
+                checked={ageConfirmed}
+                onChange={(e) => setAgeConfirmed(e.currentTarget.checked)}
+              />
+              <Checkbox
+                label="J'accepte les conditions générales d'utilisation et la politique de confidentialité"
+                checked={termsAccepted}
+                onChange={(e) => setTermsAccepted(e.currentTarget.checked)}
+              />
+            </>
+          )}
 
           {firebaseUser ? (
             <Stack>

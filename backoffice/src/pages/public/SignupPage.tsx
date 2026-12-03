@@ -59,6 +59,7 @@ export function SignupPage() {
     setLoading(true);
     try {
       localStorage.setItem("videolog_signup_type", accountType);
+      localStorage.setItem("videolog_consents", "1");
       const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
       await sendVerificationEmail(cred.user);
       navigate("/verify-email", { replace: true });
@@ -82,6 +83,7 @@ export function SignupPage() {
     setLoading(true);
     try {
       localStorage.setItem("videolog_signup_type", accountType);
+      localStorage.setItem("videolog_consents", "1");
       await signInWithPopup(auth, googleProvider);
       navigate("/onboarding", { replace: true });
     } catch {

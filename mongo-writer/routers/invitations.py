@@ -324,6 +324,7 @@ async def _accept_invitation_doc(
     *,
     first_name: str | None = None,
     last_name: str | None = None,
+    consent: bool = False,
 ) -> dict:
     """Valide l'e-mail et rattache l'utilisateur à l'organisation de l'invitation."""
     if not account.email or account.email.lower() != inv["email"].lower():
@@ -346,6 +347,9 @@ async def _accept_invitation_doc(
         "updated_at": now,
         "last_login_at": now,
     }
+    if consent:
+        user_updates["age_confirmed_at"] = now
+        user_updates["terms_accepted_at"] = now
     if first_name:
         user_updates["first_name"] = first_name.strip()
     if last_name:
@@ -414,11 +418,19 @@ async def accept_invitation(
 ):
     inv = await invitations_col.find_one({"token_hash": _hash_token(token)})
     inv = _ensure_invitation_usable(inv)
+    has_account = await users_col.find_one({"_id": account.uid}, {"_id": 1}) is not None
+    consent = body.age_confirmed and body.terms_accepted
+    if not has_account and not consent:
+        raise HTTPException(
+            status_code=422,
+            detail="Vous devez confirmer avoir au moins 15 ans et accepter les conditions générales d'utilisation.",
+        )
     return await _accept_invitation_doc(
         inv,
         account,
         first_name=body.first_name,
         last_name=body.last_name,
+        consent=consent,
     )
 
 

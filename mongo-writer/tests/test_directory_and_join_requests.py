@@ -25,7 +25,7 @@ async def _setup_club_and_solo_coach(client, mock_claims):
             "city": "Lyon",
             "first_name": "Marc",
             "last_name": "Martin",
-            "age_confirmed": True,
+            "age_confirmed": True, "terms_accepted": True,
         },
     )
     assert res.status_code == 201
@@ -80,7 +80,7 @@ async def _setup_club_and_solo_coach(client, mock_claims):
             "city": "Bordeaux",
             "first_name": "Claire",
             "last_name": "Dupuis",
-            "age_confirmed": True,
+            "age_confirmed": True, "terms_accepted": True,
         },
     )
     assert res.status_code == 201
@@ -110,7 +110,7 @@ async def _setup_club_and_solo_coach(client, mock_claims):
             "city": "Paris",
             "first_name": "Jean",
             "last_name": "Secret",
-            "age_confirmed": True,
+            "age_confirmed": True, "terms_accepted": True,
         },
     )
     assert res.status_code == 201
@@ -228,7 +228,7 @@ async def test_join_request_full_approval_workflow_and_validations(client, mock_
             "message": "Bonjour, je cherche un suivi structuré sur home-trainer.",
             "first_name": "Bob",
             "last_name": "Rider",
-            "age_confirmed": True,
+            "age_confirmed": True, "terms_accepted": True,
         },
     )
     assert r_req.status_code == 201
@@ -239,7 +239,7 @@ async def test_join_request_full_approval_workflow_and_validations(client, mock_
     # Doublon bloqué (409)
     r_dup = await client.post(
         f"/v1/orgs/{ids['club_id']}/join-requests",
-        json={"requested_sports": ["home_trainer"], "age_confirmed": True},
+        json={"requested_sports": ["home_trainer"], "age_confirmed": True, "terms_accepted": True},
     )
     assert r_dup.status_code == 409
 
@@ -297,7 +297,7 @@ async def test_join_request_full_approval_workflow_and_validations(client, mock_
     # Re-demander alors que déjà membre -> 409
     r_already = await client.post(
         f"/v1/orgs/{ids['club_id']}/join-requests",
-        json={"requested_sports": ["cyclisme"], "age_confirmed": True},
+        json={"requested_sports": ["cyclisme"], "age_confirmed": True, "terms_accepted": True},
     )
     assert r_already.status_code == 409
 
@@ -377,6 +377,6 @@ async def test_join_request_reject_cancel_closed_and_underage(client, mock_claim
     _switch_user(mock_claims, "athlete-young", "young@mobile.fr")
     r_young = await client.post(
         f"/v1/orgs/{ids['club_id']}/join-requests",
-        json={"requested_sports": ["cyclisme"], "age_confirmed": True},
+        json={"requested_sports": ["cyclisme"], "age_confirmed": True, "terms_accepted": True},
     )
     assert r_young.status_code == 422

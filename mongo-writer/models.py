@@ -71,7 +71,8 @@ class OnboardingIn(BaseModel):
     first_name: str = Field(min_length=1, max_length=80)
     last_name: str = Field(min_length=1, max_length=80)
     phone: str | None = Field(default=None, max_length=32)
-    age_confirmed: bool = True
+    age_confirmed: bool  # obligatoire, sans valeur par défaut : le serveur exige un consentement explicite
+    terms_accepted: bool
 
     @field_validator("organization_name", "first_name", "last_name")
     @classmethod
@@ -94,6 +95,8 @@ class OnboardingIn(BaseModel):
     def check_age_confirmed(self):
         if not self.age_confirmed:
             raise ValueError("Vous devez confirmer avoir au moins 15 ans.")
+        if not self.terms_accepted:
+            raise ValueError("Vous devez accepter les conditions générales d'utilisation.")
         return self
 
 
@@ -287,13 +290,10 @@ class InvitationIn(BaseModel):
 class AcceptInvitationIn(BaseModel):
     first_name: str | None = Field(default=None, min_length=1, max_length=80)
     last_name: str | None = Field(default=None, min_length=1, max_length=80)
-    age_confirmed: bool = True
-
-    @model_validator(mode="after")
-    def check_age(self):
-        if not self.age_confirmed:
-            raise ValueError("Vous devez confirmer avoir au moins 15 ans.")
-        return self
+    # Exigés par la route seulement pour une personne sans compte Videolog : un compte existant
+    # a déjà donné son âge et accepté les CGU à l'inscription.
+    age_confirmed: bool = False
+    terms_accepted: bool = False
 
 
 class MemberUpdateIn(BaseModel):

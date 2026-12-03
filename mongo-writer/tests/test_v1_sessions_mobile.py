@@ -9,7 +9,7 @@ async def _setup_org_and_athlete(client, mock_claims):
     mock_claims.update({"uid": "coach-1", "email": "coach@club.fr", "email_verified": True})
     r = await client.post(
         "/v1/me/onboarding",
-        json={
+        json={"age_confirmed": True, "terms_accepted": True, 
             "account_type": "solo_coach",
             "organization_name": "Coach Pro",
             "sports": ["cyclisme"],
@@ -25,13 +25,13 @@ async def _setup_org_and_athlete(client, mock_claims):
     )
     token = inv.json()["invite_url"].split("/invite/")[-1]
     mock_claims.update({"uid": "ath-1", "email": "ath@club.fr", "email_verified": True})
-    await client.post(f"/v1/invitations/{token}/accept", json={"age_confirmed": True})
+    await client.post(f"/v1/invitations/{token}/accept", json={"age_confirmed": True, "terms_accepted": True})
 
     # Un autre utilisateur hors organisation
     mock_claims.update({"uid": "outsider", "email": "out@other.fr", "email_verified": True})
     await client.post(
         "/v1/me/onboarding",
-        json={
+        json={"age_confirmed": True, "terms_accepted": True, 
             "account_type": "solo_coach",
             "organization_name": "Autre Club",
             "sports": ["triathlon"],

@@ -23,6 +23,8 @@ async def test_me_and_onboarding_club(client, mock_claims):
             "city": "Lyon",
             "first_name": "Jean",
             "last_name": "Dupont",
+            "age_confirmed": True,
+            "terms_accepted": True,
         },
     )
     assert r.status_code == 403
@@ -37,6 +39,8 @@ async def test_me_and_onboarding_club(client, mock_claims):
             "city": "Lyon",
             "first_name": "Jean",
             "last_name": "Dupont",
+            "age_confirmed": True,
+            "terms_accepted": True,
         },
     )
     assert r.status_code == 201
@@ -53,6 +57,8 @@ async def test_me_and_onboarding_club(client, mock_claims):
             "sports": [],
             "first_name": "Jean",
             "last_name": "Dupont",
+            "age_confirmed": True,
+            "terms_accepted": True,
         },
     )
     assert r2.status_code == 409

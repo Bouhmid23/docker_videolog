@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from redis.exceptions import RedisError
 
-from auth_firebase import Account, current_account
+from auth_firebase import Account, require_platform_admin
 from core_config import MINIO_EP
 import db as db_mod
 
@@ -22,7 +22,7 @@ router = APIRouter(tags=["admin-ops"])
 @router.get("/egress/status")
 async def egress_status(
     request: Request,
-    _account: Account = Depends(current_account),
+    _account: Account = Depends(require_platform_admin),
 ):
     """Vérifie si Egress est disponible dans Redis (diagnostique, via SCAN non bloquant)."""
     r = getattr(request.app.state, "redis", None)
@@ -49,7 +49,7 @@ async def health():
 
 
 @router.get("/minio/status")
-async def minio_status(_account: Account = Depends(current_account)):
+async def minio_status(_account: Account = Depends(require_platform_admin)):
     health_url = f"{MINIO_EP.rstrip('/')}/minio/health/live"
     try:
         response = await asyncio.to_thread(urlopen, health_url, timeout=3)
@@ -64,7 +64,7 @@ async def minio_status(_account: Account = Depends(current_account)):
 async def stats(
     request: Request,
     room: str | None = None,
-    _account: Account = Depends(current_account),
+    _account: Account = Depends(require_platform_admin),
 ):
     query = {"room_name": room} if room else {}
     total = await db_mod.col.count_documents(query)
@@ -112,7 +112,7 @@ async def get_alerts(
     room: str = "poc-room",
     limit: int = 50,
     role: str | None = None,
-    _account: Account = Depends(current_account),
+    _account: Account = Depends(require_platform_admin),
 ):
     query = {"room_name": room}
     if role:
@@ -138,7 +138,7 @@ async def get_alerts(
 async def sse_events(
     request: Request,
     room: str | None = None,
-    _account: Account = Depends(current_account),
+    _account: Account = Depends(require_platform_admin),
 ):
     """Server-Sent Events — pousse les updates en temps réel au dashboard."""
     r = getattr(request.app.state, "redis", None)

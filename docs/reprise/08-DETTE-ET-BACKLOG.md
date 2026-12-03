@@ -14,8 +14,8 @@ Rien de tout cela n'est dans le dépôt ; à lister dans un coffre de mots de pa
 | Secrets de production (`.env`, compte de service Firebase, mot de passe SMTP, `.htpasswd-videolog`) | uniquement sur le VPS |
 
 ## Sécurité et conformité
-- **P1 constat** : les routes d'exploitation de `routers/admin_ops.py` (`/stats`, `/alerts`, `/events`, `/egress/status`, `/minio/status`) n'exigent qu'un compte connecté (`current_account`), pas le rôle `platform_admin`. À restreindre.
-- **P1 constat** : la case « 15 ans révolus » n'est contrôlée que côté navigateur ; côté API `OnboardingIn.age_confirmed` vaut `True` par défaut. Les CGU ne sont enregistrées nulle part (aucune trace de l'acceptation). À stocker (version, date).
+- ~~P1 : routes d'exploitation de `admin_ops.py` ouvertes à tout compte~~ **Corrigé (3 déc. 2026)** : `require_platform_admin` sur `/stats`, `/alerts`, `/events`, `/egress/status`, `/minio/status` (`/health` reste public).
+- ~~P1 : âge et CGU contrôlés seulement dans le navigateur~~ **Corrigé (3 déc. 2026)** : `age_confirmed` et `terms_accepted` sont obligatoires sans valeur par défaut (`/v1/me/onboarding` et `/v1/invitations/{jeton}/accept`) et horodatés (`users.age_confirmed_at`, `terms_accepted_at`). Reste à faire : versionner le texte des CGU, et le consentement de l'acceptation via `/v1/me/invitations/{id}/accept` (mobile).
 - **P2** : `api.videolog.app` a un Basic Auth sur la racine (fichier hors dépôt) ; vérifier que seuls les chemins utiles au mobile sont ouverts.
 - **P2 à vérifier** : revue complète des droits route par route (la protection réelle est dans l'API, le portail ne fait que masquer des pages).
 - **P2** : alertes `npm audit` sur le portail (dépendances) à examiner.

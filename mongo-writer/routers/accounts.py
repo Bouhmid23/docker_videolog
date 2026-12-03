@@ -180,6 +180,8 @@ async def onboard(
                 "phone": user_doc["phone"],
                 "updated_at": now,
                 "last_login_at": now,
+                "age_confirmed_at": now,
+                "terms_accepted_at": now,
             },
             "$setOnInsert": {
                 "locale": "fr",

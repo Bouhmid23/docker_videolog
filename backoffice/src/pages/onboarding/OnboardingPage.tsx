@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   Alert,
   Button,
+  Checkbox,
   Container,
   Group,
   MultiSelect,
@@ -33,6 +34,10 @@ export function OnboardingPage() {
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [phone, setPhone] = useState("");
+  // Consentements déjà donnés à l'inscription ; sinon (connexion Google directe) on les demande ici.
+  const consentsGiven = localStorage.getItem("videolog_consents") === "1";
+  const [ageConfirmed, setAgeConfirmed] = useState(consentsGiven);
+  const [termsAccepted, setTermsAccepted] = useState(consentsGiven);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -43,6 +48,14 @@ export function OnboardingPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (!ageConfirmed) {
+      setError("L'accès est réservé aux personnes âgées de 15 ans et plus.");
+      return;
+    }
+    if (!termsAccepted) {
+      setError("Veuillez accepter les conditions générales d'utilisation.");
+      return;
+    }
     setLoading(true);
     const submitPayload = {
       account_type: accountType,
@@ -52,7 +65,8 @@ export function OnboardingPage() {
       first_name: firstName.trim(),
       last_name: lastName.trim(),
       phone: phone.trim() || null,
-      age_confirmed: true,
+      age_confirmed: ageConfirmed,
+      terms_accepted: termsAccepted,
     };
     const postOnboarding = () =>
       apiFetch("/v1/me/onboarding", {
@@ -74,6 +88,7 @@ export function OnboardingPage() {
         }
       }
       localStorage.removeItem("videolog_signup_type");
+      localStorage.removeItem("videolog_consents");
       await refreshMe();
       navigate("/app", { replace: true });
     } catch (err) {
@@ -160,6 +175,21 @@ export function OnboardingPage() {
               value={phone}
               onChange={(e) => setPhone(e.currentTarget.value)}
             />
+
+            {!consentsGiven && (
+              <>
+                <Checkbox
+                  label="Je certifie avoir au moins 15 ans révolus"
+                  checked={ageConfirmed}
+                  onChange={(e) => setAgeConfirmed(e.currentTarget.checked)}
+                />
+                <Checkbox
+                  label="J'accepte les conditions générales d'utilisation et la politique de confidentialité"
+                  checked={termsAccepted}
+                  onChange={(e) => setTermsAccepted(e.currentTarget.checked)}
+                />
+              </>
+            )}
 
             <Button type="submit" fullWidth loading={loading} mt="sm">
               Accéder au back-office

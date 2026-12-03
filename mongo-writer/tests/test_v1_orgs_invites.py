@@ -6,7 +6,7 @@ async def _create_org(client, mock_claims, uid="owner-1", email="owner@club.fr",
     mock_claims.update({"uid": uid, "email": email, "email_verified": True})
     r = await client.post(
         "/v1/me/onboarding",
-        json={
+        json={"age_confirmed": True, "terms_accepted": True, 
             "account_type": acc_type,
             "organization_name": f"Org {uid}",
             "sports": ["cyclisme"],
@@ -48,20 +48,20 @@ async def test_invitation_lifecycle_and_solo_coach_restriction(client, mock_clai
 
     # Mauvais e-mail -> 403
     mock_claims.update({"uid": "ath-1", "email": "intrus@test.fr", "email_verified": False})
-    bad = await client.post(f"/v1/invitations/{token}/accept", json={"age_confirmed": True})
+    bad = await client.post(f"/v1/invitations/{token}/accept", json={"age_confirmed": True, "terms_accepted": True})
     assert bad.status_code == 403
 
     # Bon e-mail -> 200 (même si email_verified=False au départ, le lien valide l'adresse)
     mock_claims.update({"uid": "ath-1", "email": "athlete1@test.fr", "email_verified": False})
     ok = await client.post(
         f"/v1/invitations/{token}/accept",
-        json={"first_name": "Bob", "last_name": "Durand", "age_confirmed": True},
+        json={"first_name": "Bob", "last_name": "Durand", "age_confirmed": True, "terms_accepted": True},
     )
     assert ok.status_code == 200
     assert ok.json()["role"] == "athlete"
 
     # Réutilisation du même token -> 409
-    again = await client.post(f"/v1/invitations/{token}/accept", json={"age_confirmed": True})
+    again = await client.post(f"/v1/invitations/{token}/accept", json={"age_confirmed": True, "terms_accepted": True})
     assert again.status_code == 409
 
 

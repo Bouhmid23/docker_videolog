@@ -189,6 +189,13 @@ async def current_account(claims: dict = Depends(firebase_user)) -> Account:
     )
 
 
+def require_platform_admin(account: Account = Depends(current_account)) -> Account:
+    """Routes de supervision : réservées aux administrateurs de la plateforme."""
+    if not account.platform_admin:
+        raise HTTPException(status_code=403, detail="Accès réservé aux administrateurs.")
+    return account
+
+
 def require_verified_email(account: Account = Depends(current_account)) -> Account:
     if not account.email_verified:
         raise HTTPException(
