@@ -18,11 +18,11 @@ import {
 } from "@mantine/core";
 import {
   createUserWithEmailAndPassword,
-  sendEmailVerification,
   signInWithPopup,
 } from "firebase/auth";
 import { Link, useNavigate } from "react-router-dom";
 import { auth, googleProvider } from "../../lib/firebase";
+import { sendVerificationEmail } from "../../lib/verificationEmail";
 import type { OrgType } from "../../types";
 
 export function SignupPage() {
@@ -60,7 +60,7 @@ export function SignupPage() {
     try {
       localStorage.setItem("videolog_signup_type", accountType);
       const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-      await sendEmailVerification(cred.user);
+      await sendVerificationEmail(cred.user);
       navigate("/verify-email", { replace: true });
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;

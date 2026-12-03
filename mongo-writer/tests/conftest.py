@@ -59,6 +59,7 @@ async def client(mock_claims):
         "invitations_col": mock_db.invitations,
         "markers_col": mock_db.markers,
         "postures_col": mock_db.postures,
+        "verification_emails_col": mock_db.verification_emails,
         "threshold_history_col": mock_db.threshold_history,
         "activities_col": mock_db.activities,
         "activity_streams_col": mock_db.activity_streams,

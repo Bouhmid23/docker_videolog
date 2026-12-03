@@ -223,3 +223,36 @@ async def send_join_request_decision_email(
 </body>
 </html>"""
     return await _send_email(to_email, subject, text_body, html_body)
+
+
+async def send_verification_email(to_email: str, verify_url: str) -> bool:
+    """E-mail de confirmation d'adresse, envoyé par notre SMTP (domaine videolog.app) plutôt que par Firebase."""
+    subject = "Confirmez votre adresse e-mail — Videolog"
+    text_body = (
+        "Bonjour,\n\n"
+        "Confirmez votre adresse e-mail pour activer votre compte Videolog :\n"
+        f"{verify_url}\n\n"
+        "Si vous n'avez pas créé de compte, ignorez ce message.\n"
+    )
+    safe_url = html.escape(verify_url, quote=True)
+    html_body = f"""<!DOCTYPE html>
+<html lang="fr">
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #1a1d21; line-height: 1.5; max-width: 560px; margin: 0 auto; padding: 24px;">
+  <h2 style="margin-bottom: 12px;">Confirmez votre adresse e-mail</h2>
+  <p>Cliquez sur le bouton pour activer votre compte Videolog.</p>
+  <p style="margin: 24px 0;">
+    <a href="{safe_url}" style="background-color: #1971c2; color: #ffffff; padding: 12px 20px; border-radius: 6px; text-decoration: none; display: inline-block; font-weight: 600;">
+      Confirmer mon adresse
+    </a>
+  </p>
+  <p style="font-size: 13px; color: #495057;">
+    Si le bouton ne fonctionne pas, copiez ce lien dans votre navigateur :<br>
+    <a href="{safe_url}">{safe_url}</a>
+  </p>
+  <hr style="border: none; border-top: 1px solid #e9ecef; margin: 24px 0;">
+  <p style="font-size: 12px; color: #868e96;">
+    Si vous n'avez pas créé de compte, ignorez ce message.
+  </p>
+</body>
+</html>"""
+    return await _send_email(to_email, subject, text_body, html_body)

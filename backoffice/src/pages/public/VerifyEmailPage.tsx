@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { Alert, Button, Container, Group, Paper, Stack, Text, Title } from "@mantine/core";
-import { sendEmailVerification } from "firebase/auth";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../auth/AuthProvider";
+import { sendVerificationEmail } from "../../lib/verificationEmail";
 
 export function VerifyEmailPage() {
   const { firebaseUser, refreshMe, logout } = useAuth();
@@ -41,7 +41,7 @@ export function VerifyEmailPage() {
     setMessage(null);
     setSending(true);
     try {
-      await sendEmailVerification(firebaseUser);
+      await sendVerificationEmail(firebaseUser);
       setMessage("Un nouvel e-mail de vérification a été envoyé.");
     } catch {
       setError("Veuillez patienter quelques instants avant de renvoyer l'e-mail.");

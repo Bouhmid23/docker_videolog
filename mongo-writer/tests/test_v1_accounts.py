@@ -121,3 +121,73 @@ async def test_athlete_profile_age_and_health_consent(client):
     assert user2["athlete_profile"]["hr_max"] is None
     assert user2["athlete_profile"]["weight_kg"] is None
     assert user2["athlete_profile"]["height_cm"] == 178
+
+
+@pytest.mark.asyncio
+async def test_verification_email_sent_by_smtp_with_cooldown(client, mock_claims, monkeypatch):
+    from routers import accounts as accounts_router
+
+    sent = []
+
+    async def fake_link(email, continue_url):
+        return f"https://fb.test/action?e={email}&c={continue_url}"
+
+    async def fake_send(to_email, verify_url):
+        sent.append((to_email, verify_url))
+        return True
+
+    monkeypatch.setattr(accounts_router, "generate_verification_link", fake_link)
+    monkeypatch.setattr(accounts_router, "send_verification_email", fake_send)
+    monkeypatch.setattr(accounts_router, "smtp_configured", lambda: True)
+
+    mock_claims["email_verified"] = False
+    r = await client.post("/v1/me/verification-email")
+    assert r.status_code == 200 and r.json() == {"status": "sent"}
+    assert len(sent) == 1
+    assert sent[0][0] == "coach@club.fr"
+    assert "/verify-email" in sent[0][1]
+
+    r2 = await client.post("/v1/me/verification-email")   # trop tôt
+    assert r2.status_code == 429
+    assert int(r2.headers["retry-after"]) >= 1
+    assert len(sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_verification_email_already_verified_and_smtp_missing(client, mock_claims, monkeypatch):
+    from routers import accounts as accounts_router
+
+    async def boom(*args, **kwargs):
+        raise AssertionError("ne doit pas être appelé")
+
+    monkeypatch.setattr(accounts_router, "send_verification_email", boom)
+
+    mock_claims["email_verified"] = True
+    r = await client.post("/v1/me/verification-email")
+    assert r.status_code == 200 and r.json() == {"status": "already_verified"}
+
+    mock_claims["email_verified"] = False
+    monkeypatch.setattr(accounts_router, "smtp_configured", lambda: False)
+    r = await client.post("/v1/me/verification-email")
+    assert r.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_verification_email_failure_does_not_start_cooldown(client, mock_claims, monkeypatch):
+    from routers import accounts as accounts_router
+
+    async def fake_link(email, continue_url):
+        return "https://fb.test/action"
+
+    results = iter([False, True])
+
+    async def flaky_send(to_email, verify_url):
+        return next(results)
+
+    monkeypatch.setattr(accounts_router, "generate_verification_link", fake_link)
+    monkeypatch.setattr(accounts_router, "send_verification_email", flaky_send)
+    monkeypatch.setattr(accounts_router, "smtp_configured", lambda: True)
+
+    mock_claims["email_verified"] = False
+    assert (await client.post("/v1/me/verification-email")).status_code == 502
+    assert (await client.post("/v1/me/verification-email")).status_code == 200   # pas de 429 après un échec
