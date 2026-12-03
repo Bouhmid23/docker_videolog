@@ -10,7 +10,6 @@ import {
   Title,
   Tooltip,
 } from "@mantine/core";
-import { CircleHelp } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../auth/AuthProvider";
@@ -20,6 +19,7 @@ import {
   getAthleteStatus,
   sortByPriority,
 } from "../../components/dashboard/athleteStatus";
+import { Help } from "../../components/ui/Help";
 import { CoachInfoList } from "../../components/profile/CoachInfoList";
 import { apiFetch } from "../../lib/api";
 import type {
@@ -29,21 +29,6 @@ import type {
   OrgMember,
   SessionItem,
 } from "../../types";
-
-function Help({ text }: { text: string }) {
-  return (
-    <Tooltip label={text} multiline w={260} withArrow events={{ hover: true, focus: true, touch: true }}>
-      <span
-        tabIndex={0}
-        role="img"
-        aria-label={text}
-        style={{ display: "inline-flex", verticalAlign: "middle", marginLeft: 4, cursor: "help", color: "#98a3b0" }}
-      >
-        <CircleHelp size={14} aria-hidden />
-      </span>
-    </Tooltip>
-  );
-}
 
 export function DashboardPage() {
   const { activeMembership } = useAuth();
