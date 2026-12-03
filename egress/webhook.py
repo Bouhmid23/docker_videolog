@@ -1,12 +1,9 @@
 """
-Egress Webhook — Videolog Sport POC
+Egress & Room Lifecycle Webhook — Waykoo Convoy
 
-Regles d'enregistrement automatique:
-  - START : des que RECORD_MIN_PARTICIPANTS coachs/trainees (defaut: 2)
-  - STOP  : quand il reste moins de coachs/trainees (avec delai de grace)
-
-Les observers et agents internes sont exclus du seuil.
-Les agents internes sont aussi exclus de l'expulsion pour inactivite.
+Suit en temps réel les véhicules connectés aux salons LiveKit (`leader` / `member`),
+publie les événements `room_started` / `room_finished` sur Redis (`room:events`)
+pour `telemetry-agent`, et pilote l'enregistrement vidéo MP4 optionnel (LiveKit Egress -> MinIO).
 """
 import asyncio, json, logging, os, time
 from datetime import datetime, UTC, timedelta
@@ -45,32 +42,26 @@ RECORDING_LIMITER_INTERVAL = 1
 RECORDING_LIMITER_RETRY_SECONDS = 15
 # Delai de grace avant arret (secondes)
 STOP_GRACE_DELAY        = int(os.environ.get("STOP_GRACE_DELAY", "10"))
-# Identites de service exclues du seuil et de l'expulsion pour inactivite.
+# Identites de service exclues du comptage des participants du convoi.
 INTERNAL_IDENTITIES     = {"telemetry-agent", "egress", "livekit-egress"}
-RECORDING_ROLES          = {"coach", "trainee"}
+RECORDING_ROLES          = {"leader", "member"}
 TELEMETRY_IDLE_TIMEOUT  = 60
 PARTICIPANT_SWEEP_INTERVAL = 15
 
-app = FastAPI(title="Egress Webhook")
+app = FastAPI(title="Waykoo Egress & Room Webhook")
 mongo     = AsyncIOMotorClient(MONGO_URL)
 col       = mongo.videolog.recordings
 telemetry_col = mongo.videolog.telemetry
 rooms_col = mongo.videolog.room_state
-orgs_col  = mongo.videolog.organizations
 r: aioredis.Redis = None
 
 
 async def _get_max_recording_seconds(room_name: str) -> int:
     try:
-        room = await rooms_col.find_one({"room_name": room_name}, {"org_id": 1})
-        org_id = (room or {}).get("org_id")
-        if org_id:
-            org = await orgs_col.find_one(
-                {"_id": org_id}, {"settings.max_recording_s": 1}
-            )
-            custom = ((org or {}).get("settings") or {}).get("max_recording_s")
-            if isinstance(custom, (int, float)) and custom >= 60:
-                return int(custom)
+        room = await rooms_col.find_one({"room_name": room_name}, {"max_recording_s": 1})
+        custom = (room or {}).get("max_recording_s")
+        if isinstance(custom, (int, float)) and custom >= 60:
+            return int(custom)
     except Exception as exc:
         log.warning("Fallback max recording duration for %s: %s", room_name, exc)
     return RECORDING_MAX_DURATION_SECONDS
@@ -231,10 +222,10 @@ def _participant_joined_at(participant) -> float | None:
 
 def _normalize_role(raw_role: str | None) -> str | None:
     role = str(raw_role or "").strip().casefold()
-    if role in {"coach", "org_owner", "org_admin", "platform_admin", "owner", "admin", "staff"}:
-        return "coach"
-    if role in {"trainee", "athlete", "guest"}:
-        return "trainee"
+    if role in {"leader", "owner", "admin", "platform_admin"}:
+        return "leader"
+    if role in {"member", "guest", "pilot", "driver"}:
+        return "member"
     if role == "observer":
         return "observer"
     return None
@@ -312,7 +303,7 @@ async def _sweep_inactive_participants():
                         )
                         if latest:
                             cand_role = _normalize_role(
-                                (latest.get("telemetry") or {}).get("role", "trainee")
+                                (latest.get("telemetry") or {}).get("role", "member")
                             )
                             telemetry_activity = _telemetry_activity_at(latest)
                             if cand_role and (
@@ -320,7 +311,7 @@ async def _sweep_inactive_participants():
                                     or telemetry_activity >= joined_at):
                                 role = cand_role
                     if not role:
-                        role = state["roles"].get(identity) or "trainee"
+                        role = state["roles"].get(identity) or "member"
                     live_roles[identity] = role
 
                 live_roles_by_room[room.name] = live_roles
@@ -413,7 +404,7 @@ def _is_internal(identity: str) -> bool:
 
 
 def _count(room_name: str) -> int:
-    """Count connected coach/trainee users, excluding service identities."""
+    """Count connected leader/member vehicles, excluding service identities."""
     st = _state.get(room_name)
     if not st:
         return 0
@@ -448,19 +439,19 @@ async def _refresh_participant_role(
         sort=[("inserted_at", -1), ("server_ts", -1)],
     )
     if not latest:
-        state["roles"][identity] = state["roles"].get(identity) or "trainee"
+        state["roles"][identity] = state["roles"].get(identity) or "member"
         return
 
     activity = _telemetry_activity_at(latest)
     if joined_at is not None and (activity is None or activity < joined_at):
-        state["roles"][identity] = state["roles"].get(identity) or "trainee"
+        state["roles"][identity] = state["roles"].get(identity) or "member"
         return
 
     role = _normalize_role((latest.get("telemetry") or {}).get("role"))
     if role in RECORDING_ROLES or role == "observer":
         state["roles"][identity] = role
     else:
-        state["roles"][identity] = "trainee"
+        state["roles"][identity] = "member"
 
 
 def _status(code) -> str:
@@ -535,8 +526,7 @@ async def _auto_start_recording(room_name: str):
         if _count(room_name) < RECORD_MIN_PARTICIPANTS:
             await _schedule_stop(room_name)
         log.info(
-            "🔴 Enregistrement AUTO demarre | %s room=%s "
-            "(%s coach/trainee users)",
+            "Enregistrement AUTO demarre | %s room=%s (%s vehicules)",
             info.egress_id, room_name, _count(room_name),
         )
 
@@ -609,17 +599,35 @@ async def _schedule_stop(room_name: str):
 
 async def _persist_room(room_name: str, finished: bool = False):
     st = _room(room_name)
+    update_fields = {
+        "room_name":    room_name,
+        "participants": list(st["participants"]),
+        "count":        _count(room_name),
+        "egress_ids":   list(st["egress_ids"]),
+        "recording":    bool(st["egress_ids"]),
+        "updated_at":   datetime.now(UTC),
+    }
+    if finished:
+        # Un salon Convoi Waykoo (identifié par access_code) ne doit pas être clôturé
+        # définitivement lors d'une coupure 4G temporaire (empty_timeout LiveKit) :
+        # seul POST /v1/convoy/rooms/{code}/end du Leader clôture l'expédition.
+        existing = await rooms_col.find_one(
+            {"room_name": room_name},
+            {"access_code": 1, "mode": 1, "finished": 1},
+        )
+        is_active_convoy = bool(
+            existing
+            and (existing.get("access_code") or existing.get("mode") == "convoy")
+            and not existing.get("finished")
+        )
+        if not is_active_convoy:
+            update_fields["finished"] = True
+    else:
+        update_fields["finished"] = False
+
     await rooms_col.update_one(
         {"room_name": room_name},
-        {"$set": {
-            "room_name":    room_name,
-            "participants": list(st["participants"]),
-            "count":        _count(room_name),
-            "egress_ids":   list(st["egress_ids"]),
-            "recording":    bool(st["egress_ids"]),
-            "finished":     finished,
-            "updated_at":   datetime.now(UTC),
-        }},
+        {"$set": update_fields},
         upsert=True,
     )
 
@@ -680,11 +688,11 @@ async def handle_joined(event: dict):
         await _refresh_participant_role(room_name, identity, p.get("metadata"))
     count = _count(room_name)
     log.info(
-        "👤 Rejoint | %s | %s coach/trainee user(s) in '%s'",
+        "Rejoint | %s | %s vehicule(s) dans '%s'",
         identity, count, room_name,
     )
 
-    # Seuls les coachs/trainees peuvent maintenir ou declencher l'enregistrement.
+    # Seuls les pilotes (leader/member) maintiennent ou declenchent l'enregistrement.
     if RECORDING_MODE == "automatic" and count >= RECORD_MIN_PARTICIPANTS:
         await _cancel_stop(room_name)
     await _persist_room(room_name)
@@ -714,7 +722,7 @@ async def handle_left(event: dict):
     state["joined_at"].pop(identity, None)
     count = _count(room_name)
     log.info(
-        "👤 Parti | %s | %s coach/trainee user(s) in '%s'",
+        "Parti | %s | %s vehicule(s) dans '%s'",
         identity, count, room_name,
     )
 

@@ -3,6 +3,7 @@ __pycache__/
 .current_egress_id
 .env
 secrets/
+docs/
 .agents/
 make-interfaces-feel-better/
 .pytest_cache/

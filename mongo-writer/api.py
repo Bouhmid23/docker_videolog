@@ -1,8 +1,9 @@
 """
-Dashboard API — Videolog
-Point d'entrée FastAPI modulaire : assemblage des routers et cycle de vie Redis/Mongo.
+Waykoo Convoy API
+Point d'entrée FastAPI minimaliste 100 % dédié à Waykoo (salons par code unique, LiveKit, GPS/LoRa & enregistrements).
 """
 from contextlib import asynccontextmanager
+import time
 
 from fastapi import FastAPI
 from fastapi.openapi.docs import (
@@ -14,22 +15,11 @@ import redis.asyncio as aioredis
 from core_config import REDIS_URL
 from db import ensure_indexes
 from routers import (
-    accounts,
-    activities,
-    admin_ops,
-    analytics,
-    directory,
-    invitations,
-    join_requests,
+    convoy_rooms,
     live_rooms,
     live_token,
-    notifications,
-    organizations,
     recordings,
-    sessions as org_sessions,
-    thresholds,
-    training_plans,
-    workouts,
+    routing,
 )
 
 
@@ -44,32 +34,26 @@ async def lifespan(application: FastAPI):
         await redis_client.aclose()
 
 
-app = FastAPI(title="Videolog Dashboard API", docs_url=None, lifespan=lifespan)
+app = FastAPI(title="Waykoo Convoy API", docs_url=None, lifespan=lifespan)
 
-app.include_router(accounts.router)
-app.include_router(directory.router)
-app.include_router(organizations.router)
-app.include_router(invitations.router)
-app.include_router(join_requests.router)
-app.include_router(org_sessions.router)
-app.include_router(thresholds.router)
-app.include_router(activities.router)
-app.include_router(workouts.router)
-app.include_router(training_plans.router)
-app.include_router(analytics.router)
-app.include_router(notifications.router)
-app.include_router(live_token.router)
+app.include_router(convoy_rooms.router)
 app.include_router(live_rooms.router)
+app.include_router(live_token.router)
 app.include_router(recordings.router)
-app.include_router(admin_ops.router)
+app.include_router(routing.router)
+
+
+@app.get("/health", tags=["system"])
+async def health():
+    return {"status": "ok", "service": "waykoo-convoy-api", "ts": time.time()}
 
 
 @app.get("/docs", include_in_schema=False)
 async def api_docs():
     return get_swagger_ui_html(
-        openapi_url="/api/openapi.json",
+        openapi_url="/openapi.json",
         title=f"{app.title} - Swagger UI",
-        oauth2_redirect_url="/api/docs/oauth2-redirect",
+        oauth2_redirect_url="/docs/oauth2-redirect",
     )
 
 

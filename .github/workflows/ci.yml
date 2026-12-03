@@ -1,8 +1,8 @@
-name: CI
+name: Waykoo Infra CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [waykoo-infra]
   pull_request:
 
 jobs:
@@ -19,23 +19,6 @@ jobs:
           pip install -r mongo-writer/requirements-api.txt -r mongo-writer/requirements-dev.txt
           pip install ruff==0.8.6
       - name: Lint with ruff
-        run: ruff check mongo-writer/api.py mongo-writer/core_config.py mongo-writer/storage.py mongo-writer/worker mongo-writer/routers/live_token.py mongo-writer/routers/live_rooms.py mongo-writer/routers/recordings.py mongo-writer/routers/admin_ops.py
+        run: ruff check mongo-writer/api.py mongo-writer/auth_firebase.py mongo-writer/core_config.py mongo-writer/db.py mongo-writer/storage.py mongo-writer/writer.py mongo-writer/routers telemetry-agent/agent.py
       - name: Run pytest
         run: pytest mongo-writer/tests telemetry-agent/tests -v
-
-  backoffice:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: backoffice
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: backoffice/package-lock.json
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm run lint
-      - run: npm run build

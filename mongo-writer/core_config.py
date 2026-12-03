@@ -1,4 +1,4 @@
-"""Configuration partagée et utilitaires LiveKit / enregistrements."""
+"""Configuration partagée Waykoo et utilitaires LiveKit / enregistrements Egress."""
 from datetime import UTC, datetime
 import logging
 import os
@@ -35,9 +35,9 @@ async def get_authorized_room(
 ) -> dict:
     room = await db_mod.rooms.find_one({"room_name": room_name}, {"_id": 0})
     if not room:
-        raise HTTPException(status_code=404, detail="Session not found.")
+        raise HTTPException(status_code=404, detail="Convoy room not found.")
     if room.get("finished") and not allow_finished:
-        raise HTTPException(status_code=409, detail="Session has already finished.")
+        raise HTTPException(status_code=409, detail="Convoy room has already finished.")
 
     allowed = (
         can_control_recording(account, room)
@@ -47,7 +47,7 @@ async def get_authorized_room(
     if not allowed:
         raise HTTPException(
             status_code=403,
-            detail="Vous n'êtes pas autorisé à accéder à cette session.",
+            detail="Vous n'êtes pas autorisé à accéder à ce salon.",
         )
     return room
 
@@ -61,17 +61,9 @@ def require_manual_recording_mode() -> None:
 
 
 async def get_max_recording_seconds(room_doc: dict | None) -> int:
-    org_id = (room_doc or {}).get("org_id")
-    if org_id:
-        try:
-            org = await db_mod.orgs_col.find_one(
-                {"_id": org_id}, {"settings.max_recording_s": 1}
-            )
-            custom = ((org or {}).get("settings") or {}).get("max_recording_s")
-            if isinstance(custom, (int, float)) and custom >= 60:
-                return int(custom)
-        except Exception as exc:
-            log.warning("Could not read org max_recording_s for %s: %s", org_id, exc)
+    custom = (room_doc or {}).get("max_recording_s")
+    if isinstance(custom, (int, float)) and custom >= 60:
+        return int(custom)
     return RECORDING_MAX_DURATION_SECONDS
 
 

@@ -7,40 +7,6 @@
 	}
 }
 
-{$DOMAIN} {
-	redir https://app.{$DOMAIN}{uri} permanent
-}
-
-dashboard.{$DOMAIN} {
-	basic_auth {
-		{$DASHBOARD_AUTH_USER} {$DASHBOARD_AUTH_HASH}
-	}
-	@api_events path /api/events
-	handle @api_events {
-		uri strip_prefix /api
-		reverse_proxy dashboard-api:8000 {
-			flush_interval -1
-		}
-	}
-	handle {
-		reverse_proxy dashboard:80
-	}
-}
-
-app.{$DOMAIN} {
-	import security_headers
-	encode zstd gzip
-
-	@api path /api/v1/* /api/token /api/mobile/* /api/rooms/*
-	handle @api {
-		uri strip_prefix /api
-		reverse_proxy dashboard-api:8000
-	}
-	handle {
-		reverse_proxy backoffice:80
-	}
-}
-
 livekit.{$DOMAIN} {
 	reverse_proxy livekit:7880
 }
@@ -49,12 +15,8 @@ api.{$DOMAIN} {
 	import security_headers
 	encode zstd gzip
 
-	@mobile_api path /token /mobile/* /v1/* /rooms/*
-	handle @mobile_api {
-		reverse_proxy dashboard-api:8000
-	}
-	@livekit_webhook path /webhook/livekit
-	handle @livekit_webhook {
+	@waykoo_api path /health /docs* /openapi.json /token /mobile/* /v1/convoy/* /convoy/* /rooms/* /webhook/livekit
+	handle @waykoo_api {
 		reverse_proxy dashboard-api:8000
 	}
 	handle {

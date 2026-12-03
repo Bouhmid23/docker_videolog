@@ -1,0 +1,2358 @@
+"""Routes /v1/convoy/* : authentification rapide, salons par code d'accès unique, suivi GPS et bascule LoRa Mesh."""
+from datetime import UTC, datetime, timedelta
+from html import escape as xml_escape
+import json
+import logging
+import math
+import re
+import secrets
+import time
+from typing import Any
+import uuid
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
+from pymongo import UpdateOne
+
+from auth_firebase import (
+    Account,
+    can_join_room,
+    clean_vehicle_name,
+    current_account,
+    issue_waykoo_guest_token,
+    issue_waykoo_room_qr_token,
+    verify_google_or_firebase_id_token,
+    verify_waykoo_room_qr_token,
+)
+from core_config import LK_KEY, LK_PUB_URL, LK_SECRET, LK_URL
+import db as db_mod
+from routers.live_rooms import is_room_joinable
+
+log = logging.getLogger(__name__)
+router = APIRouter(tags=["waykoo-convoy"])
+
+ACCESS_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+ACCESS_CODE_LENGTH = 6
+DEFAULT_CONVOY_DURATION_S = 8 * 3600  # 8 heures par défaut pour une expédition
+MAX_CONVOY_DURATION_S = 30 * 86400  # Jusqu'à 30 jours pour un raid multi-étapes
+JOIN_RATE_LIMIT_WINDOW_S = 60.0
+JOIN_RATE_LIMIT_MAX_FAILURES = 8
+_join_failures: dict[str, list[float]] = {}
+
+DESERT_4X4_CHECKLIST_PRESET: list[dict[str, str]] = [
+    {"label": "Plaques de désensablage (x2 min.)", "category": "recovery"},
+    {"label": "Sangle kinétique 8T + manilles souples", "category": "recovery"},
+    {"label": "Compresseur d'air 12V & manomètre", "category": "mechanics"},
+    {"label": "Pelle de désensablage & gants", "category": "recovery"},
+    {"label": "Jerrycan d'eau potable (20L / véhicule)", "category": "water_food"},
+    {"label": "Jerrycan carburant de réserve (20L)", "category": "mechanics"},
+    {"label": "Trousse de premiers secours & couverture survie", "category": "safety"},
+    {"label": "Boîtier LoRa Mesh Waykoo / Radio VHF chargée", "category": "navigation"},
+]
+
+DESERT_ROUTE_PRESETS: dict[str, list[dict[str, Any]]] = {
+    "chott_ong_jemel": [
+        {"id": "wp1", "name": "Départ Tozeur", "lat": 33.9197, "lng": 8.1335, "order": 1, "note": "Dégonflage pneus 1.2 bar"},
+        {"id": "wp2", "name": "Traversée Chott El Jerid", "lat": 33.9450, "lng": 8.0420, "order": 2, "note": "Piste saline"},
+        {"id": "wp3", "name": "Dunes d'Ong Jemel", "lat": 33.9942, "lng": 7.8431, "order": 3, "note": "Franchissement cordons"},
+        {"id": "wp4", "name": "Bivouac Mos Espa", "lat": 33.9925, "lng": 7.8422, "order": 4, "note": "Campement coucher de soleil"},
+    ],
+    "douz_ksar_ghilane": [
+        {"id": "wp1", "name": "Porte du Désert Douz", "lat": 33.4663, "lng": 9.0203, "order": 1, "note": "Ravitaillement complet"},
+        {"id": "wp2", "name": "Dunes de Sabria", "lat": 33.3480, "lng": 8.9410, "order": 2, "note": "Zone sable mou"},
+        {"id": "wp3", "name": "Montagne Tembaine", "lat": 32.8931, "lng": 9.1314, "order": 3, "note": "Étape bivouac Erg Oriental"},
+        {"id": "wp4", "name": "Oasis Ksar Ghilane", "lat": 32.9822, "lng": 9.6381, "order": 4, "note": "Arrivée source chaude"},
+    ],
+}
+
+
+def _haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    r = 6371.0
+    phi1 = math.radians(lat1)
+    phi2 = math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlambda = math.radians(lng2 - lng1)
+    a = (
+        math.sin(dphi / 2.0) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2.0) ** 2
+    )
+    return 2.0 * r * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+
+
+def _normalize_planned_route(raw_route: Any, preset_key: Any = None) -> list[dict[str, Any]]:
+    source = raw_route
+    if (not isinstance(source, list) or not source) and isinstance(preset_key, str):
+        source = DESERT_ROUTE_PRESETS.get(preset_key.strip().lower(), [])
+    if not isinstance(source, list):
+        return []
+    waypoints: list[dict[str, Any]] = []
+    for idx, wp in enumerate(source[:60], start=1):
+        if not isinstance(wp, dict):
+            continue
+        lat = wp.get("lat")
+        lng = wp.get("lng")
+        if not isinstance(lat, (int, float)) or not isinstance(lng, (int, float)):
+            continue
+        name = str(wp.get("name") or f"Étape {idx}").strip()[:80]
+        note = str(wp.get("note") or "").strip()[:160]
+        wp_id = str(wp.get("id") or f"wp_{idx}_{uuid.uuid4().hex[:6]}").strip()[:32]
+        waypoints.append(
+            {
+                "id": wp_id,
+                "name": name,
+                "lat": round(float(lat), 6),
+                "lng": round(float(lng), 6),
+                "order": idx,
+                "note": note,
+            }
+        )
+    return waypoints
+
+
+def _compute_route_distance_km(waypoints: list[dict[str, Any]]) -> float:
+    if len(waypoints) < 2:
+        return 0.0
+    total = 0.0
+    for i in range(1, len(waypoints)):
+        prev = waypoints[i - 1]
+        curr = waypoints[i]
+        total += _haversine_km(
+            float(prev["lat"]),
+            float(prev["lng"]),
+            float(curr["lat"]),
+            float(curr["lng"]),
+        )
+    return round(total, 2)
+
+
+def _to_iso_utc(raw: Any, fallback: datetime | None = None) -> str | None:
+    """Convertit un datetime, une chaîne ISO ou un epoch en ISO-8601 UTC uniforme (`...Z`)."""
+    dt: datetime | None = None
+    if isinstance(raw, datetime):
+        dt = raw if raw.tzinfo else raw.replace(tzinfo=UTC)
+    elif isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        ts_val = float(raw)
+        if abs(ts_val) > 1e11:
+            ts_val /= 1000.0
+        try:
+            dt = datetime.fromtimestamp(ts_val, UTC)
+        except (OSError, OverflowError, ValueError):
+            dt = None
+    elif isinstance(raw, str) and raw.strip():
+        cleaned = raw.strip()
+        try:
+            if len(cleaned) == 10 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", cleaned):
+                dt = datetime.fromisoformat(f"{cleaned}T08:00:00+00:00")
+            else:
+                dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+            dt = dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+        except ValueError:
+            dt = None
+    if dt is None and fallback is not None:
+        dt = fallback if fallback.tzinfo else fallback.replace(tzinfo=UTC)
+    if dt is None:
+        return None
+    return dt.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _extract_access_code(room_doc: dict[str, Any]) -> str:
+    code = _normalize_access_code(room_doc.get("access_code"))
+    if len(code) == ACCESS_CODE_LENGTH:
+        return code
+    room_name = str(room_doc.get("room_name") or "").strip()
+    m = re.match(r"^waykoo-([a-z0-9]{6})-\d+$", room_name, flags=re.IGNORECASE)
+    if m:
+        return m.group(1).upper()
+    return code
+
+
+def _ensure_created_at_iso(room_doc: dict[str, Any]) -> str:
+    """Garantit une date `created_at` en ISO-8601 UTC toujours renseignée, même pour les anciens documents."""
+    iso = _to_iso_utc(room_doc.get("created_at"))
+    if iso:
+        return iso
+    room_name = str(room_doc.get("room_name") or "").strip()
+    m = re.search(r"-(\d{9,13})$", room_name)
+    if m:
+        epoch_iso = _to_iso_utc(int(m.group(1)))
+        if epoch_iso:
+            return epoch_iso
+    for key in ("start_date", "scheduled_at", "updated_at", "ended_at"):
+        candidate = _to_iso_utc(room_doc.get(key))
+        if candidate:
+            return candidate
+    return "1970-01-01T00:00:00.000Z"
+
+
+def _is_convoy_finished(room_doc: dict[str, Any]) -> bool:
+    """Indique si le convoi est terminé (`finished` vrai ou `ended_at` renseigné)."""
+    if bool(room_doc.get("finished")):
+        return True
+    ended_at = room_doc.get("ended_at")
+    if isinstance(ended_at, str):
+        return bool(ended_at.strip())
+    return ended_at is not None
+
+
+def _assert_convoy_editable(room_doc: dict[str, Any]) -> None:
+    """Refuse toute écriture sur un convoi déjà clôturé avec HTTP 409 `convoy_finished`."""
+    if _is_convoy_finished(room_doc):
+        raise HTTPException(status_code=409, detail="convoy_finished")
+
+
+def _is_checklist_item_ready(item: dict[str, Any]) -> bool:
+    if bool(item.get("checked")):
+        return True
+    checked_by = item.get("checked_by")
+    if isinstance(checked_by, list):
+        return any(isinstance(c, dict) and str(c.get("uid") or "").strip() for c in checked_by)
+    return False
+
+
+def _normalize_checklist(raw_checklist: Any, fallback_created_at: str = "") -> list[dict[str, Any]]:
+    """Normalise la checklist complète pour garantir tous les champs attendus par le client mobile."""
+    if not isinstance(raw_checklist, list):
+        return []
+    normalized: list[dict[str, Any]] = []
+    for idx, raw_item in enumerate(raw_checklist):
+        if not isinstance(raw_item, dict):
+            continue
+        raw_checkers = raw_item.get("checked_by")
+        checked_by: list[dict[str, Any]] = []
+        if isinstance(raw_checkers, list):
+            for checker in raw_checkers:
+                if not isinstance(checker, dict):
+                    continue
+                c_uid = str(checker.get("uid") or "").strip()
+                if not c_uid:
+                    continue
+                checked_by.append(
+                    {
+                        "uid": c_uid,
+                        "name": str(checker.get("name") or c_uid),
+                        "photo_url": str(checker.get("photo_url") or "").strip(),
+                        "checked_at": _to_iso_utc(checker.get("checked_at"))
+                        or fallback_created_at
+                        or "",
+                    }
+                )
+        is_checked = bool(raw_item.get("checked")) or len(checked_by) > 0
+        normalized.append(
+            {
+                "id": str(raw_item.get("id") or f"chk_{idx}"),
+                "label": str(raw_item.get("label") or "").strip(),
+                "category": str(raw_item.get("category") or "custom").strip() or "custom",
+                "checked": is_checked,
+                "checked_by": checked_by,
+                "created_by_uid": str(raw_item.get("created_by_uid") or "").strip(),
+                "created_by_name": str(raw_item.get("created_by_name") or "").strip(),
+                "created_at": _to_iso_utc(raw_item.get("created_at"))
+                or fallback_created_at
+                or "",
+            }
+        )
+    return normalized
+
+
+def _parse_iso_or_date(raw: Any, default_dt: datetime) -> datetime:
+    if isinstance(raw, datetime):
+        return raw if raw.tzinfo else raw.replace(tzinfo=UTC)
+    if isinstance(raw, str) and raw.strip():
+        cleaned = raw.strip()
+        try:
+            if len(cleaned) == 10 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", cleaned):
+                dt = datetime.fromisoformat(f"{cleaned}T08:00:00+00:00")
+            else:
+                dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+            return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+        except ValueError:
+            pass
+    return default_dt
+
+
+def _build_initial_checklist(
+    raw_items: Any,
+    use_default_preset: bool,
+    account: Account,
+    now_iso: str,
+) -> list[dict[str, Any]]:
+    source_list: list[dict[str, Any]] = []
+    if isinstance(raw_items, list) and raw_items:
+        for entry in raw_items[:50]:
+            if isinstance(entry, str) and entry.strip():
+                source_list.append({"label": entry.strip()[:120], "category": "custom"})
+            elif isinstance(entry, dict) and str(entry.get("label") or "").strip():
+                source_list.append(
+                    {
+                        "label": str(entry["label"]).strip()[:120],
+                        "category": str(entry.get("category") or "custom").strip()[:32],
+                    }
+                )
+    elif use_default_preset:
+        source_list = list(DESERT_4X4_CHECKLIST_PRESET)
+
+    items: list[dict[str, Any]] = []
+    for entry in source_list:
+        items.append(
+            {
+                "id": f"chk_{uuid.uuid4().hex[:8]}",
+                "label": entry["label"],
+                "category": entry.get("category", "custom"),
+                "created_by_uid": account.uid,
+                "created_by_name": account.display_name,
+                "created_at": now_iso,
+                "checked": False,
+                "checked_by": [],
+            }
+        )
+    return items
+
+
+def clear_join_rate_limits() -> None:
+    _join_failures.clear()
+
+
+def _check_join_rate_limit(uid: str) -> None:
+    now = time.monotonic()
+    bucket = [ts for ts in _join_failures.get(uid, []) if (now - ts) < JOIN_RATE_LIMIT_WINDOW_S]
+    if bucket:
+        _join_failures[uid] = bucket
+    else:
+        _join_failures.pop(uid, None)
+    if len(bucket) >= JOIN_RATE_LIMIT_MAX_FAILURES:
+        raise HTTPException(
+            status_code=429,
+            detail="Trop de tentatives d'adhésion échouées. Réessayez dans une minute.",
+        )
+
+
+def _record_join_failure(uid: str) -> None:
+    now = time.monotonic()
+    bucket = [ts for ts in _join_failures.get(uid, []) if (now - ts) < JOIN_RATE_LIMIT_WINDOW_S]
+    bucket.append(now)
+    _join_failures[uid] = bucket
+
+
+def _normalize_access_code(raw: Any) -> str:
+    if not isinstance(raw, str):
+        return ""
+    cleaned = re.sub(r"[^A-Za-z0-9]", "", raw).upper()
+    return cleaned
+
+
+async def _generate_unique_access_code() -> str:
+    for _ in range(25):
+        code = "".join(secrets.choice(ACCESS_CODE_ALPHABET) for _ in range(ACCESS_CODE_LENGTH))
+        existing = await db_mod.rooms.find_one(
+            {"access_code": code, "finished": {"$ne": True}},
+            {"_id": 1},
+        )
+        if not existing:
+            return code
+    raise HTTPException(
+        status_code=503,
+        detail="Impossible de générer un code d'accès unique pour le salon.",
+    )
+
+
+def _issue_livekit_jwt(
+    *,
+    room_name: str,
+    identity: str,
+    display_name: str,
+    role: str,
+    vehicle_name: str | None,
+    access_code: str,
+    ttl_s: int = DEFAULT_CONVOY_DURATION_S,
+) -> str:
+    from livekit import api as lkapi
+
+    metadata = json.dumps(
+        {
+            "role": role,
+            "mode": "convoy",
+            "vehicle_name": vehicle_name or "",
+            "access_code": access_code,
+        }
+    )
+    return (
+        lkapi.AccessToken(LK_KEY, LK_SECRET)
+        .with_identity(identity)
+        .with_name(display_name)
+        .with_metadata(metadata)
+        .with_ttl(timedelta(seconds=max(600, ttl_s)))
+        .with_grants(
+            lkapi.VideoGrants(
+                room_join=True,
+                room=room_name,
+                can_publish=True,
+                can_subscribe=True,
+            )
+        )
+        .to_jwt()
+    )
+
+
+def _serialize_participants(
+    room_doc: dict[str, Any],
+    *,
+    use_history: bool = False,
+) -> list[dict[str, Any]]:
+    raw_vmap = room_doc.get("vehicle_map") if isinstance(room_doc.get("vehicle_map"), dict) else {}
+    hist_vmap = (
+        room_doc.get("history_vehicle_map")
+        if isinstance(room_doc.get("history_vehicle_map"), dict)
+        else {}
+    )
+    vehicle_map = {**hist_vmap, **raw_vmap} if use_history else raw_vmap
+
+    owner_uid = room_doc.get("owner_uid")
+    active_uids = list(room_doc.get("participant_uids") or [])
+    if use_history:
+        hist_uids = list(room_doc.get("history_participant_uids") or [])
+        seen: set[str] = set()
+        participant_uids: list[str] = []
+        for u in [*active_uids, *hist_uids]:
+            if isinstance(u, str) and u and u not in seen:
+                seen.add(u)
+                participant_uids.append(u)
+    else:
+        participant_uids = active_uids
+
+    connected_raw = list(room_doc.get("participants") or [])
+    connected_uids = {
+        (
+            str(p.get("identity") or "")
+            if isinstance(p, dict)
+            else str(p or "")
+        ).split(":", 1)[0]
+        for p in connected_raw
+        if isinstance(p, (dict, str)) and p
+    }
+    items: list[dict[str, Any]] = []
+    for idx, uid in enumerate(participant_uids, start=1):
+        v_info = vehicle_map.get(uid) if isinstance(vehicle_map.get(uid), dict) else {}
+        if not v_info and isinstance(hist_vmap.get(uid), dict):
+            v_info = hist_vmap[uid]
+        is_leader = uid == owner_uid
+        photo_url = str(v_info.get("photo_url") or "").strip()
+        auth_provider = str(
+            v_info.get("auth_provider")
+            or ("waykoo_guest" if uid.startswith("guest_") else "google")
+        )
+        items.append(
+            {
+                "uid": uid,
+                "slot": f"V{idx}",
+                "name": v_info.get("name") or uid,
+                "vehicle_name": clean_vehicle_name(v_info.get("vehicle_name")),
+                "photo_url": photo_url,
+                "auth_provider": auth_provider,
+                "role": "leader" if is_leader else (v_info.get("role") or "member"),
+                "is_leader": is_leader,
+                "connected": uid in connected_uids,
+                "joined_at": v_info.get("joined_at"),
+                "active_alert": v_info.get("active_alert"),
+            }
+        )
+    return items
+
+
+async def _find_convoy_room(code_or_room_name: str, include_finished: bool = False) -> dict[str, Any]:
+    key = (code_or_room_name or "").strip()
+    if not key:
+        raise HTTPException(status_code=422, detail="Identifiant ou code de salon requis.")
+    norm_code = _normalize_access_code(key)
+    target_clauses: list[dict[str, Any]] = [{"room_name": key}]
+    if key.lower() != key:
+        target_clauses.append({"room_name": key.lower()})
+    if len(norm_code) == ACCESS_CODE_LENGTH:
+        target_clauses.append({"access_code": norm_code})
+
+    if include_finished:
+        query: dict[str, Any] = {"$or": target_clauses}
+    else:
+        query = {
+            "$and": [
+                {"$or": target_clauses},
+                {"finished": {"$ne": True}},
+                {"$or": [{"ended_at": {"$exists": False}}, {"ended_at": None}, {"ended_at": ""}]},
+            ]
+        }
+
+    room_doc = await db_mod.rooms.find_one(
+        query,
+        {"_id": 0},
+        sort=[("created_at", -1)],
+    )
+    if not room_doc:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                "Aucun convoi trouvé pour cet identifiant."
+                if include_finished
+                else "Aucun salon actif trouvé pour ce code d'accès."
+            ),
+        )
+    return room_doc
+
+
+async def _close_livekit_room(room_name: str, redis_client: Any = None) -> None:
+    """Ferme la room sur le serveur LiveKit SFU (déconnecte tous les participants avec ROOM_DELETED) et notifie Redis."""
+    from livekit import api as lkapi
+    from livekit.protocol import room as proto_room
+
+    lk = None
+    try:
+        lk = lkapi.LiveKitAPI(LK_URL, LK_KEY, LK_SECRET)
+        await lk.room.delete_room(proto_room.DeleteRoomRequest(room=room_name))
+    except Exception as exc:
+        log.debug("LiveKit delete_room(%s) ignoré ou déjà fermée : %s", room_name, exc)
+    finally:
+        if lk:
+            try:
+                await lk.aclose()
+            except Exception:
+                pass
+
+    if redis_client is not None:
+        try:
+            await redis_client.publish(
+                "room:events",
+                json.dumps(
+                    {
+                        "event": "room_finished",
+                        "type": "room_finished",
+                        "room_name": room_name,
+                        "timestamp": time.time(),
+                    }
+                ),
+            )
+        except Exception as exc:
+            log.debug("Redis publish room_finished(%s) ignoré : %s", room_name, exc)
+
+
+async def _remove_livekit_participant(room_name: str, identity: str) -> None:
+    """Déconnecte proprement un participant donné de la room LiveKit sans fermer le salon pour les autres."""
+    from livekit import api as lkapi
+    from livekit.protocol import room as proto_room
+
+    lk = None
+    try:
+        lk = lkapi.LiveKitAPI(LK_URL, LK_KEY, LK_SECRET)
+        await lk.room.remove_participant(
+            proto_room.RoomParticipantIdentity(room=room_name, identity=identity)
+        )
+    except Exception as exc:
+        log.debug(
+            "LiveKit remove_participant(%s, %s) ignoré : %s",
+            room_name,
+            identity,
+            exc,
+        )
+    finally:
+        if lk:
+            try:
+                await lk.aclose()
+            except Exception:
+                pass
+
+
+@router.get("/v1/convoy/me")
+@router.get("/convoy/me", include_in_schema=False)
+async def get_convoy_pilot_profile(account: Account = Depends(current_account)):
+    """Retourne le profil pilote courant (compatible jeton rapide wk1.* et compte Google Firebase)."""
+    return {
+        "uid": account.uid,
+        "username": account.display_name,
+        "email": account.email,
+        "photo_url": account.photo_url,
+        "vehicle_name": clean_vehicle_name(account.vehicle_name),
+        "auth_type": account.auth_provider,
+        "is_guest": account.uid.startswith("guest_"),
+    }
+
+
+@router.patch("/v1/convoy/me")
+@router.patch("/convoy/me", include_in_schema=False)
+async def update_convoy_pilot_profile(
+    body: dict[str, Any] = Body(default_factory=dict),
+    account: Account = Depends(current_account),
+):
+    """Met à jour le nom de pilote, la photo de profil et/ou le modèle de véhicule associé à l'utilisateur."""
+    now = datetime.now(UTC)
+    updates: dict[str, Any] = {"updated_at": now}
+    raw_name = body.get("username") or body.get("display_name")
+    if isinstance(raw_name, str) and len(raw_name.strip()) >= 2:
+        clean_name = raw_name.strip()[:40]
+        updates["display_name"] = clean_name
+        updates["first_name"] = clean_name
+    if "vehicle_name" in body:
+        updates["vehicle_name"] = clean_vehicle_name(body.get("vehicle_name"))
+    if "photo_url" in body and isinstance(body.get("photo_url"), str):
+        updates["photo_url"] = body["photo_url"].strip()[:500]
+
+    set_on_insert: dict[str, Any] = {
+        "email": account.email,
+        "email_verified": account.email_verified,
+        "auth_provider": account.auth_provider,
+        "created_at": now,
+    }
+    if "vehicle_name" not in updates:
+        set_on_insert["vehicle_name"] = clean_vehicle_name(account.vehicle_name)
+
+    await db_mod.users_col.update_one(
+        {"_id": account.uid},
+        {
+            "$set": updates,
+            "$setOnInsert": set_on_insert,
+        },
+        upsert=True,
+    )
+    saved = await db_mod.users_col.find_one({"_id": account.uid}) or {}
+    return {
+        "uid": account.uid,
+        "username": saved.get("display_name") or account.display_name,
+        "email": account.email,
+        "photo_url": saved.get("photo_url") or account.photo_url,
+        "vehicle_name": clean_vehicle_name(saved.get("vehicle_name")),
+        "auth_type": saved.get("auth_provider") or account.auth_provider,
+    }
+
+
+@router.post("/v1/convoy/auth/google")
+@router.post("/convoy/auth/google", include_in_schema=False)
+async def authenticate_convoy_google(body: dict[str, Any] = Body(default_factory=dict)):
+    """Authentifie un utilisateur mobile via Google Sign-In (projet Firebase `waykoo`), stocke sa photo Google et émet un jeton Waykoo 30j."""
+    raw_id_token = body.get("id_token") or body.get("firebase_id_token") or body.get("google_id_token")
+    claims = await verify_google_or_firebase_id_token(raw_id_token)
+
+    uid = str(claims["uid"]).strip()
+    email = (str(claims.get("email") or "").strip().lower()) or None
+    claim_name = str(claims.get("name") or "").strip()
+    fallback_name = str(body.get("username") or body.get("display_name") or "").strip()
+    username = (
+        claim_name
+        or fallback_name
+        or (email.split("@", 1)[0] if email else "Pilote Google")
+    )[:40]
+
+    existing_doc = await db_mod.users_col.find_one({"_id": uid}) or {}
+    claim_photo = str(claims.get("picture") or claims.get("photo_url") or "").strip()
+    body_photo = str(body.get("photo_url") or "").strip()
+    existing_photo = str(existing_doc.get("photo_url") or "").strip()
+    photo_url = (claim_photo or body_photo or existing_photo)[:500]
+
+    incoming_vehicle = clean_vehicle_name(body.get("vehicle_name"))
+    existing_vehicle = clean_vehicle_name(existing_doc.get("vehicle_name"))
+    vehicle_name = incoming_vehicle or existing_vehicle
+
+    now = datetime.now(UTC)
+    await db_mod.users_col.update_one(
+        {"_id": uid},
+        {
+            "$set": {
+                "first_name": username,
+                "last_name": "",
+                "display_name": username,
+                "email": email,
+                "photo_url": photo_url,
+                "vehicle_name": vehicle_name,
+                "email_verified": bool(claims.get("email_verified", True)),
+                "is_waykoo_guest": False,
+                "auth_provider": "google",
+                "last_login_at": now,
+                "updated_at": now,
+            },
+            "$setOnInsert": {
+                "created_at": now,
+            },
+        },
+        upsert=True,
+    )
+
+    token = issue_waykoo_guest_token(
+        uid=uid,
+        username=username,
+        vehicle_name=vehicle_name,
+        email=email,
+        photo_url=photo_url,
+        auth_provider="google",
+    )
+    return {
+        "token": token,
+        "uid": uid,
+        "username": username,
+        "email": email or "",
+        "photo_url": photo_url,
+        "vehicle_name": vehicle_name,
+        "auth_type": "google",
+    }
+
+
+@router.post("/v1/convoy/auth/guest")
+@router.post("/convoy/auth/guest", include_in_schema=False)
+async def authenticate_convoy_guest(body: dict[str, Any] = Body(default_factory=dict)):
+    """Authentification rapide mobile par simple nom d'utilisateur (+ nom de véhicule optionnel)."""
+    raw_username = body.get("username") or body.get("display_name")
+    if not isinstance(raw_username, str) or len(raw_username.strip()) < 2:
+        raise HTTPException(
+            status_code=422,
+            detail="Un nom d'utilisateur d'au moins 2 caractères est requis.",
+        )
+    username = raw_username.strip()[:40]
+
+    requested_uid = body.get("uid")
+    if isinstance(requested_uid, str) and re.fullmatch(r"guest_[a-z0-9]{8,24}", requested_uid):
+        uid = requested_uid
+        existing_doc = await db_mod.users_col.find_one({"_id": uid}) or {}
+    else:
+        uid = f"guest_{uuid.uuid4().hex[:12]}"
+        existing_doc = {}
+
+    incoming_vehicle = clean_vehicle_name(body.get("vehicle_name"))
+    existing_vehicle = clean_vehicle_name(existing_doc.get("vehicle_name"))
+    vehicle_name = incoming_vehicle or existing_vehicle
+    photo_url = str(existing_doc.get("photo_url") or "").strip()
+    email = str(existing_doc.get("email") or "").strip().lower()
+
+    now = datetime.now(UTC)
+    await db_mod.users_col.update_one(
+        {"_id": uid},
+        {
+            "$set": {
+                "first_name": username,
+                "last_name": "",
+                "display_name": username,
+                "vehicle_name": vehicle_name,
+                "email_verified": True,
+                "is_waykoo_guest": True,
+                "auth_provider": "waykoo_guest",
+                "last_login_at": now,
+                "updated_at": now,
+            },
+            "$setOnInsert": {
+                "created_at": now,
+            },
+        },
+        upsert=True,
+    )
+
+    token = issue_waykoo_guest_token(
+        uid=uid,
+        username=username,
+        vehicle_name=vehicle_name,
+        email=email or None,
+        photo_url=photo_url or None,
+        auth_provider="waykoo_guest",
+    )
+    return {
+        "token": token,
+        "uid": uid,
+        "username": username,
+        "email": email,
+        "photo_url": photo_url,
+        "vehicle_name": vehicle_name,
+        "auth_type": "waykoo_guest",
+    }
+
+
+@router.post("/v1/convoy/rooms")
+@router.post("/convoy/rooms", include_in_schema=False)
+async def create_convoy_room(
+    body: dict[str, Any],
+    account: Account = Depends(current_account),
+):
+    """Crée un nouveau salon avec code à 6 caractères, dates de début/fin, tracé prévu et checklist collaborative."""
+    raw_title = body.get("title")
+    title = (
+        raw_title.strip()[:80]
+        if isinstance(raw_title, str) and raw_title.strip()
+        else f"Convoi de {account.display_name}"
+    )
+    raw_vehicle = body.get("vehicle_name")
+    user_vehicle = (account.user_doc or {}).get("vehicle_name") if account.user_doc else ""
+    vehicle_name = (
+        clean_vehicle_name(raw_vehicle)
+        or clean_vehicle_name(user_vehicle)
+        or clean_vehicle_name(account.vehicle_name)
+    )
+    now = datetime.now(UTC)
+    now_iso = _to_iso_utc(now) or now.isoformat()
+
+    start_dt = _parse_iso_or_date(body.get("start_date") or body.get("scheduled_at"), now)
+    raw_duration = body.get("duration_s")
+    try:
+        duration_s = (
+            max(600, min(MAX_CONVOY_DURATION_S, int(raw_duration)))
+            if raw_duration is not None
+            else DEFAULT_CONVOY_DURATION_S
+        )
+    except (TypeError, ValueError):
+        duration_s = DEFAULT_CONVOY_DURATION_S
+
+    if body.get("end_date") or body.get("scheduled_end_at"):
+        end_dt = _parse_iso_or_date(
+            body.get("end_date") or body.get("scheduled_end_at"),
+            start_dt + timedelta(seconds=duration_s),
+        )
+        if end_dt <= start_dt:
+            end_dt = start_dt + timedelta(seconds=duration_s)
+        else:
+            duration_s = max(600, min(MAX_CONVOY_DURATION_S, int((end_dt - start_dt).total_seconds())))
+    else:
+        end_dt = start_dt + timedelta(seconds=duration_s)
+
+    planned_route = _normalize_planned_route(
+        body.get("planned_route"),
+        body.get("route_preset"),
+    )
+    planned_distance_km = _compute_route_distance_km(planned_route)
+    use_default_checklist = bool(body.get("use_default_checklist", False))
+    checklist = _build_initial_checklist(
+        body.get("checklist"),
+        use_default_checklist,
+        account,
+        now_iso,
+    )
+
+    access_code = await _generate_unique_access_code()
+    short_ts = int(now.timestamp())
+    room_name = f"waykoo-{access_code.lower()}-{short_ts}"
+
+    vehicle_entry = {
+        "name": account.display_name,
+        "vehicle_name": vehicle_name,
+        "photo_url": account.photo_url,
+        "auth_provider": account.auth_provider,
+        "role": "leader",
+        "joined_at": now_iso,
+    }
+    room_doc: dict[str, Any] = {
+        "room_name": room_name,
+        "access_code": access_code,
+        "mode": "convoy",
+        "title": title,
+        "owner_uid": account.uid,
+        "participant_uids": [account.uid],
+        "history_participant_uids": [account.uid],
+        "recording_operator_uids": [account.uid],
+        "vehicle_map": {account.uid: vehicle_entry},
+        "history_vehicle_map": {account.uid: vehicle_entry},
+        "count": 0,
+        "recording": False,
+        "finished": False,
+        "locked": False,
+        "qr_version": 1,
+        "duration_s": duration_s,
+        "start_date": start_dt.isoformat(),
+        "end_date": end_dt.isoformat(),
+        "scheduled_at": start_dt.isoformat(),
+        "scheduled_end_at": end_dt.isoformat(),
+        "planned_route": planned_route,
+        "planned_distance_km": planned_distance_km,
+        "checklist": checklist,
+        "pinpoints": [],
+        "created_at": now,
+        "updated_at": now,
+    }
+    await db_mod.rooms.insert_one(room_doc)
+
+    lk_token = _issue_livekit_jwt(
+        room_name=room_name,
+        identity=account.uid,
+        display_name=account.display_name,
+        role="leader",
+        vehicle_name=vehicle_name,
+        access_code=access_code,
+        ttl_s=duration_s,
+    )
+    qr_invite = issue_waykoo_room_qr_token(
+        room_name=room_name,
+        access_code=access_code,
+        qr_version=1,
+    )
+    return {
+        "room_name": room_name,
+        "access_code": access_code,
+        "title": title,
+        "owner_uid": account.uid,
+        "is_leader": True,
+        "finished": False,
+        "locked": False,
+        "qr_invite": qr_invite,
+        "duration_s": duration_s,
+        "created_at": now_iso,
+        "start_date": _to_iso_utc(start_dt) or start_dt.isoformat(),
+        "end_date": _to_iso_utc(end_dt) or end_dt.isoformat(),
+        "planned_route": planned_route,
+        "planned_distance_km": planned_distance_km,
+        "checklist": checklist,
+        "pinpoints": [],
+        "livekit_url": LK_PUB_URL,
+        "livekit_token": lk_token,
+        "identity": account.uid,
+        "participants": _serialize_participants(room_doc),
+    }
+
+
+@router.post("/v1/convoy/rooms/join")
+@router.post("/convoy/rooms/join", include_in_schema=False)
+async def join_convoy_room_by_code(
+    body: dict[str, Any],
+    account: Account = Depends(current_account),
+):
+    """Rejoint un salon existant soit par son code à 6 caractères (base), soit par un QR Code signé (`wkq1.*`)."""
+    _check_join_rate_limit(account.uid)
+
+    raw_qr = body.get("qr_token") or body.get("qr_uri")
+    if isinstance(raw_qr, str) and raw_qr.strip():
+        try:
+            qr_claims = verify_waykoo_room_qr_token(raw_qr)
+        except HTTPException:
+            _record_join_failure(account.uid)
+            raise
+
+        qr_room_name = str(qr_claims["r"])
+        code = _normalize_access_code(qr_claims["c"])
+        token_qr_version = int(qr_claims["v"])
+
+        room_doc = await db_mod.rooms.find_one(
+            {
+                "room_name": qr_room_name,
+                "access_code": code,
+                "finished": {"$ne": True},
+            },
+            {"_id": 0},
+        )
+        if not room_doc:
+            _record_join_failure(account.uid)
+            raise HTTPException(
+                status_code=404,
+                detail="Aucun salon actif ne correspond à ce QR Code.",
+            )
+        current_qr_version = int(room_doc.get("qr_version") or 1)
+        if token_qr_version != current_qr_version:
+            _record_join_failure(account.uid)
+            raise HTTPException(
+                status_code=410,
+                detail="Ce QR Code a été révoqué par le Leader. Demandez le nouveau QR ou saisissez le code à 6 caractères.",
+            )
+    else:
+        code = _normalize_access_code(body.get("access_code") or body.get("code"))
+        if len(code) != ACCESS_CODE_LENGTH:
+            _record_join_failure(account.uid)
+            raise HTTPException(
+                status_code=422,
+                detail=f"Un code d'accès de {ACCESS_CODE_LENGTH} caractères (ou un QR Code valide) est requis.",
+            )
+
+        room_doc = await db_mod.rooms.find_one(
+            {"access_code": code, "finished": {"$ne": True}},
+            {"_id": 0},
+        )
+        if not room_doc:
+            _record_join_failure(account.uid)
+            raise HTTPException(
+                status_code=404,
+                detail="Aucun salon actif trouvé pour ce code d'accès.",
+            )
+
+    joinable, reason = is_room_joinable(room_doc)
+    if not joinable:
+        raise HTTPException(status_code=410, detail=reason or "Ce salon est expiré.")
+
+    already_member = (
+        account.uid == room_doc.get("owner_uid")
+        or account.uid in (room_doc.get("participant_uids") or [])
+        or account.uid in (room_doc.get("history_participant_uids") or [])
+    )
+    if room_doc.get("locked") and not already_member and not account.platform_admin:
+        raise HTTPException(
+            status_code=423,
+            detail="Le Leader a verrouillé les nouvelles entrées de ce convoi.",
+        )
+
+    _join_failures.pop(account.uid, None)
+
+    raw_vehicle = body.get("vehicle_name")
+    user_vehicle = (account.user_doc or {}).get("vehicle_name") if account.user_doc else ""
+    existing_vehicle = (
+        ((room_doc.get("vehicle_map") or {}).get(account.uid) or {}).get("vehicle_name")
+        if isinstance(room_doc.get("vehicle_map"), dict)
+        else ""
+    )
+    vehicle_name = (
+        clean_vehicle_name(raw_vehicle)
+        or clean_vehicle_name(existing_vehicle)
+        or clean_vehicle_name(user_vehicle)
+        or clean_vehicle_name(account.vehicle_name)
+    )
+
+    is_leader = account.uid == room_doc.get("owner_uid")
+    role = "leader" if is_leader else "member"
+    now = datetime.now(UTC)
+
+    vehicle_entry = {
+        "name": account.display_name,
+        "vehicle_name": vehicle_name,
+        "photo_url": account.photo_url,
+        "auth_provider": account.auth_provider,
+        "role": role,
+        "joined_at": now.isoformat(),
+    }
+    await db_mod.rooms.update_one(
+        {"room_name": room_doc["room_name"]},
+        {
+            "$addToSet": {
+                "participant_uids": account.uid,
+                "history_participant_uids": account.uid,
+            },
+            "$set": {
+                f"vehicle_map.{account.uid}": vehicle_entry,
+                f"history_vehicle_map.{account.uid}": vehicle_entry,
+                "updated_at": now,
+            },
+        },
+    )
+
+    updated_doc = await db_mod.rooms.find_one(
+        {"room_name": room_doc["room_name"]},
+        {"_id": 0},
+    ) or room_doc
+
+    duration_s = int(updated_doc.get("duration_s") or DEFAULT_CONVOY_DURATION_S)
+    lk_token = _issue_livekit_jwt(
+        room_name=updated_doc["room_name"],
+        identity=account.uid,
+        display_name=account.display_name,
+        role=role,
+        vehicle_name=vehicle_name,
+        access_code=code,
+        ttl_s=duration_s,
+    )
+    is_locked = bool(updated_doc.get("locked"))
+    qr_invite = (
+        None
+        if is_locked
+        else issue_waykoo_room_qr_token(
+            room_name=updated_doc["room_name"],
+            access_code=code,
+            qr_version=int(updated_doc.get("qr_version") or 1),
+        )
+    )
+    planned_route = list(updated_doc.get("planned_route") or [])
+    return {
+        "room_name": updated_doc["room_name"],
+        "access_code": code,
+        "title": updated_doc.get("title") or updated_doc["room_name"],
+        "owner_uid": updated_doc.get("owner_uid"),
+        "is_leader": is_leader,
+        "locked": is_locked,
+        "qr_invite": qr_invite,
+        "duration_s": duration_s,
+        "start_date": updated_doc.get("start_date") or updated_doc.get("scheduled_at"),
+        "end_date": updated_doc.get("end_date") or updated_doc.get("scheduled_end_at"),
+        "planned_route": planned_route,
+        "planned_distance_km": float(
+            updated_doc.get("planned_distance_km")
+            or _compute_route_distance_km(planned_route)
+        ),
+        "checklist": list(updated_doc.get("checklist") or []),
+        "pinpoints": list(updated_doc.get("pinpoints") or []),
+        "livekit_url": LK_PUB_URL,
+        "livekit_token": lk_token,
+        "identity": account.uid,
+        "participants": _serialize_participants(updated_doc),
+    }
+
+
+@router.get("/v1/convoy/rooms/{code_or_room_name}/qr")
+@router.get("/convoy/rooms/{code_or_room_name}/qr", include_in_schema=False)
+async def get_convoy_room_qr_invite(
+    code_or_room_name: str,
+    account: Account = Depends(current_account),
+):
+    """Émet un jeton QR signé et éphémère (5 min) permettant aux coéquipiers à proximité de rejoindre sans saisie."""
+    room_doc = await _find_convoy_room(code_or_room_name)
+    if not can_join_room(account, room_doc):
+        raise HTTPException(status_code=403, detail="Accès refusé à ce salon.")
+    joinable, reason = is_room_joinable(room_doc)
+    if not joinable:
+        raise HTTPException(status_code=410, detail=reason or "Ce salon est expiré.")
+    if room_doc.get("locked"):
+        raise HTTPException(
+            status_code=423,
+            detail="Le salon est verrouillé. Le Leader doit le déverrouiller pour inviter de nouveaux véhicules.",
+        )
+
+    qr_version = int(room_doc.get("qr_version") or 1)
+    qr_data = issue_waykoo_room_qr_token(
+        room_name=room_doc["room_name"],
+        access_code=room_doc["access_code"],
+        qr_version=qr_version,
+    )
+    return {
+        "room_name": room_doc["room_name"],
+        "access_code": room_doc["access_code"],
+        "title": room_doc.get("title") or room_doc["room_name"],
+        "locked": False,
+        **qr_data,
+    }
+
+
+@router.post("/v1/convoy/rooms/{code_or_room_name}/qr/rotate")
+@router.post("/convoy/rooms/{code_or_room_name}/qr/rotate", include_in_schema=False)
+async def rotate_convoy_room_qr_invite(
+    code_or_room_name: str,
+    account: Account = Depends(current_account),
+):
+    """Révoque immédiatement tous les QR Codes précédents du salon et en génère un nouveau (réservé au Leader)."""
+    room_doc = await _find_convoy_room(code_or_room_name)
+    if account.uid != room_doc.get("owner_uid") and not account.platform_admin:
+        raise HTTPException(
+            status_code=403,
+            detail="Seul le Leader du convoi peut révoquer et régénérer le QR Code.",
+        )
+
+    now = datetime.now(UTC)
+    new_version = int(room_doc.get("qr_version") or 1) + 1
+    await db_mod.rooms.update_one(
+        {"room_name": room_doc["room_name"]},
+        {"$set": {"qr_version": new_version, "updated_at": now}},
+    )
+    qr_data = issue_waykoo_room_qr_token(
+        room_name=room_doc["room_name"],
+        access_code=room_doc["access_code"],
+        qr_version=new_version,
+    )
+    return {
+        "room_name": room_doc["room_name"],
+        "access_code": room_doc["access_code"],
+        "revoked_previous": True,
+        "locked": bool(room_doc.get("locked")),
+        **qr_data,
+    }
+
+
+@router.post("/v1/convoy/rooms/{code_or_room_name}/lock")
+@router.post("/convoy/rooms/{code_or_room_name}/lock", include_in_schema=False)
+async def set_convoy_room_lock(
+    code_or_room_name: str,
+    body: dict[str, Any],
+    account: Account = Depends(current_account),
+):
+    """Verrouille ou déverrouille l'entrée de nouveaux véhicules dans le salon (réservé au Leader)."""
+    room_doc = await _find_convoy_room(code_or_room_name)
+    if account.uid != room_doc.get("owner_uid") and not account.platform_admin:
+        raise HTTPException(
+            status_code=403,
+            detail="Seul le Leader du convoi peut verrouiller ou déverrouiller le salon.",
+        )
+
+    locked = bool(body.get("locked", True))
+    now = datetime.now(UTC)
+    await db_mod.rooms.update_one(
+        {"room_name": room_doc["room_name"]},
+        {"$set": {"locked": locked, "updated_at": now}},
+    )
+    return {
+        "room_name": room_doc["room_name"],
+        "access_code": room_doc["access_code"],
+        "locked": locked,
+    }
+
+
+@router.get("/v1/convoy/rooms/{code_or_room_name}")
+@router.get("/convoy/rooms/{code_or_room_name}", include_in_schema=False)
+async def get_convoy_room_state(
+    code_or_room_name: str,
+    account: Account = Depends(current_account),
+):
+    """Retourne l'état complet du convoi : participants, dernières positions GPS connues et alertes actives."""
+    room_doc = await _find_convoy_room(code_or_room_name, include_finished=True)
+    if not can_join_room(account, room_doc):
+        raise HTTPException(
+            status_code=403,
+            detail="Vous devez d'abord rejoindre ce salon avec son code d'accès.",
+        )
+
+    room_name = room_doc["room_name"]
+    finished = _is_convoy_finished(room_doc)
+    created_at_iso = _ensure_created_at_iso(room_doc)
+    ended_at_iso = _to_iso_utc(room_doc.get("ended_at"))
+    access_code = _extract_access_code(room_doc)
+    participants = _serialize_participants(room_doc, use_history=finished)
+
+    # Récupérer la dernière position GPS connue pour chaque participant du salon
+    pipeline = [
+        {"$match": {"room_name": room_name}},
+        {"$sort": {"capture_ts": -1, "ts": -1}},
+        {
+            "$group": {
+                "_id": "$participant",
+                "doc": {"$first": "$$ROOT"},
+            }
+        },
+    ]
+    latest_positions: dict[str, dict[str, Any]] = {}
+    async for entry in db_mod.col.aggregate(pipeline):
+        raw_p = str(entry.get("_id") or "")
+        base_uid = raw_p.split(":", 1)[0]
+        doc = entry.get("doc") or {}
+        tele = doc.get("telemetry") if isinstance(doc.get("telemetry"), dict) else {}
+        gps = tele.get("gps") if isinstance(tele.get("gps"), dict) else {}
+        latest_positions[base_uid] = {
+            "participant": base_uid,
+            "lat": gps.get("lat"),
+            "lng": gps.get("lng"),
+            "altitude": gps.get("altitude"),
+            "bearing": gps.get("bearing") if gps.get("bearing") is not None else tele.get("bearing"),
+            "speed": tele.get("speed"),
+            "battery_v": tele.get("battery_v"),
+            "temp_c": tele.get("temp_c"),
+            "rssi_dbm": tele.get("rssi_dbm"),
+            "snr_db": tele.get("snr_db"),
+            "transport": tele.get("transport", "4g"),
+            "relayed_by": tele.get("relayed_by"),
+            "sos": bool(tele.get("sos")),
+            "capture_ts": doc.get("capture_ts") or doc.get("ts"),
+            "pts_ms": doc.get("pts_ms"),
+        }
+
+    for p in participants:
+        p["last_telemetry"] = latest_positions.get(p["uid"])
+
+    recent_alerts = (
+        await db_mod.alerts.find({"room_name": room_name}, {"_id": 0})
+        .sort("ts", -1)
+        .limit(20)
+        .to_list(length=20)
+    )
+    for a in recent_alerts:
+        if isinstance(a.get("inserted_at"), datetime):
+            a["inserted_at"] = a["inserted_at"].isoformat()
+
+    planned_route = list(room_doc.get("planned_route") or [])
+    checklist = _normalize_checklist(room_doc.get("checklist"), created_at_iso)
+
+    return {
+        "room_name": room_name,
+        "access_code": access_code,
+        "title": room_doc.get("title") or room_name,
+        "owner_uid": room_doc.get("owner_uid"),
+        "is_leader": account.uid == room_doc.get("owner_uid"),
+        "finished": finished,
+        "locked": bool(room_doc.get("locked")),
+        "qr_version": int(room_doc.get("qr_version") or 1),
+        "created_at": created_at_iso,
+        "start_date": _to_iso_utc(room_doc.get("start_date") or room_doc.get("scheduled_at"))
+        or created_at_iso,
+        "end_date": _to_iso_utc(room_doc.get("end_date") or room_doc.get("scheduled_end_at")),
+        "ended_at": ended_at_iso,
+        "planned_route": planned_route,
+        "planned_distance_km": float(
+            room_doc.get("planned_distance_km")
+            or _compute_route_distance_km(planned_route)
+        ),
+        "checklist": checklist,
+        "pinpoints": list(room_doc.get("pinpoints") or []),
+        "summary": room_doc.get("summary"),
+        "participants": participants,
+        "latest_positions": latest_positions,
+        "alerts": recent_alerts,
+    }
+
+
+@router.patch("/v1/convoy/rooms/{code_or_room_name}/plan")
+@router.patch("/convoy/rooms/{code_or_room_name}/plan", include_in_schema=False)
+async def update_convoy_room_plan(
+    code_or_room_name: str,
+    body: dict[str, Any],
+    account: Account = Depends(current_account),
+):
+    """Met à jour le titre, les dates de début/fin et le tracé prévu (waypoints) du convoi (réservé au Leader)."""
+    room_doc = await _find_convoy_room(code_or_room_name, include_finished=True)
+    if account.uid != room_doc.get("owner_uid") and not account.platform_admin:
+        raise HTTPException(
+            status_code=403,
+            detail="Seul le Leader du convoi peut modifier les dates et le tracé.",
+        )
+    _assert_convoy_editable(room_doc)
+
+    now = datetime.now(UTC)
+    updates: dict[str, Any] = {"updated_at": now}
+
+    if isinstance(body.get("title"), str) and body["title"].strip():
+        updates["title"] = body["title"].strip()[:80]
+
+    curr_start = _parse_iso_or_date(
+        room_doc.get("start_date") or room_doc.get("scheduled_at"),
+        now,
+    )
+    curr_end = _parse_iso_or_date(
+        room_doc.get("end_date") or room_doc.get("scheduled_end_at"),
+        curr_start + timedelta(seconds=DEFAULT_CONVOY_DURATION_S),
+    )
+    if "start_date" in body or "scheduled_at" in body:
+        curr_start = _parse_iso_or_date(
+            body.get("start_date") or body.get("scheduled_at"),
+            curr_start,
+        )
+        updates["start_date"] = curr_start.isoformat()
+        updates["scheduled_at"] = curr_start.isoformat()
+    if "end_date" in body or "scheduled_end_at" in body:
+        curr_end = _parse_iso_or_date(
+            body.get("end_date") or body.get("scheduled_end_at"),
+            curr_end,
+        )
+        if curr_end <= curr_start:
+            curr_end = curr_start + timedelta(seconds=DEFAULT_CONVOY_DURATION_S)
+        updates["end_date"] = curr_end.isoformat()
+        updates["scheduled_end_at"] = curr_end.isoformat()
+        updates["duration_s"] = max(
+            600,
+            min(MAX_CONVOY_DURATION_S, int((curr_end - curr_start).total_seconds())),
+        )
+
+    if "planned_route" in body or "route_preset" in body:
+        planned_route = _normalize_planned_route(
+            body.get("planned_route"),
+            body.get("route_preset"),
+        )
+        updates["planned_route"] = planned_route
+        updates["planned_distance_km"] = _compute_route_distance_km(planned_route)
+
+    await db_mod.rooms.update_one(
+        {"room_name": room_doc["room_name"]},
+        {"$set": updates},
+    )
+    updated = await db_mod.rooms.find_one({"room_name": room_doc["room_name"]}, {"_id": 0}) or room_doc
+    route = list(updated.get("planned_route") or [])
+    return {
+        "room_name": updated["room_name"],
+        "access_code": updated.get("access_code"),
+        "title": updated.get("title"),
+        "start_date": updated.get("start_date") or updated.get("scheduled_at"),
+        "end_date": updated.get("end_date") or updated.get("scheduled_end_at"),
+        "planned_route": route,
+        "planned_distance_km": float(
+            updated.get("planned_distance_km") or _compute_route_distance_km(route)
+        ),
+    }
+
+
+@router.post("/v1/convoy/rooms/{code_or_room_name}/checklist")
+@router.post("/convoy/rooms/{code_or_room_name}/checklist", include_in_schema=False)
+async def add_convoy_checklist_item(
+    code_or_room_name: str,
+    body: dict[str, Any],
+    account: Account = Depends(current_account),
+):
+    """Permet à tout participant du convoi d'ajouter un élément matériel/préparation ou de charger le Pack Désert 4x4."""
+    room_doc = await _find_convoy_room(code_or_room_name, include_finished=True)
+    if not can_join_room(account, room_doc):
+        raise HTTPException(status_code=403, detail="Accès refusé à ce salon.")
+    _assert_convoy_editable(room_doc)
+
+    now = datetime.now(UTC)
+    now_iso = _to_iso_utc(now) or now.isoformat()
+    created_at_iso = _ensure_created_at_iso(room_doc)
+    existing_items = _normalize_checklist(room_doc.get("checklist"), created_at_iso)
+    existing_labels = {str(it.get("label") or "").strip().casefold() for it in existing_items}
+
+    preset_name = str(body.get("preset") or "").strip().lower()
+    raw_items_to_add: list[dict[str, str]] = []
+    if preset_name in {"desert_4x4", "default", "desert"}:
+        for entry in DESERT_4X4_CHECKLIST_PRESET:
+            if entry["label"].casefold() not in existing_labels:
+                raw_items_to_add.append(entry)
+    else:
+        raw_label = body.get("label") or body.get("title") or body.get("text")
+        if not isinstance(raw_label, str) or len(raw_label.strip()) < 2:
+            raise HTTPException(
+                status_code=422,
+                detail="Un intitulé d'élément d'au moins 2 caractères (ou preset='desert_4x4') est requis.",
+            )
+        clean_label = raw_label.strip()[:120]
+        category = str(body.get("category") or "custom").strip()[:32]
+        raw_items_to_add.append({"label": clean_label, "category": category})
+
+    if len(existing_items) + len(raw_items_to_add) > 100:
+        raise HTTPException(status_code=422, detail="Limite de 100 éléments par checklist atteinte.")
+
+    added_items: list[dict[str, Any]] = []
+    for entry in raw_items_to_add:
+        new_item = {
+            "id": f"chk_{uuid.uuid4().hex[:8]}",
+            "label": entry["label"],
+            "category": entry.get("category", "custom"),
+            "checked": False,
+            "checked_by": [],
+            "created_by_uid": account.uid,
+            "created_by_name": account.display_name,
+            "created_at": now_iso,
+        }
+        existing_items.append(new_item)
+        added_items.append(new_item)
+
+    await db_mod.rooms.update_one(
+        {"room_name": room_doc["room_name"]},
+        {"$set": {"checklist": existing_items, "updated_at": now}},
+    )
+    return {
+        "room_name": room_doc["room_name"],
+        "access_code": _extract_access_code(room_doc),
+        "added": added_items,
+        "checklist": existing_items,
+    }
+
+
+@router.patch("/v1/convoy/rooms/{code_or_room_name}/checklist/{item_id}")
+@router.patch("/convoy/rooms/{code_or_room_name}/checklist/{item_id}", include_in_schema=False)
+async def update_convoy_checklist_item(
+    code_or_room_name: str,
+    item_id: str,
+    body: dict[str, Any],
+    account: Account = Depends(current_account),
+):
+    """Permet à un participant de cocher/décocher ce qu'il a préparé (synchronisé avec nom et photo Google pour tout le convoi)."""
+    room_doc = await _find_convoy_room(code_or_room_name, include_finished=True)
+    if not can_join_room(account, room_doc):
+        raise HTTPException(status_code=403, detail="Accès refusé à ce salon.")
+    _assert_convoy_editable(room_doc)
+
+    created_at_iso = _ensure_created_at_iso(room_doc)
+    checklist = _normalize_checklist(room_doc.get("checklist"), created_at_iso)
+    target_item: dict[str, Any] | None = None
+    for it in checklist:
+        if it.get("id") == item_id:
+            target_item = it
+            break
+
+    if target_item is None:
+        raise HTTPException(status_code=404, detail="Élément de checklist introuvable.")
+
+    now = datetime.now(UTC)
+    now_iso = _to_iso_utc(now) or now.isoformat()
+
+    if isinstance(body.get("label"), str) and len(body["label"].strip()) >= 2:
+        target_item["label"] = body["label"].strip()[:120]
+
+    checked_by: list[dict[str, Any]] = [
+        dict(c) for c in (target_item.get("checked_by") or []) if isinstance(c, dict)
+    ]
+    already_checked_by_me = any(c.get("uid") == account.uid for c in checked_by)
+
+    if "checked" in body:
+        want_checked = bool(body.get("checked"))
+    else:
+        want_checked = not already_checked_by_me
+
+    if want_checked:
+        checked_by = [c for c in checked_by if c.get("uid") != account.uid]
+        checked_by.append(
+            {
+                "uid": account.uid,
+                "name": account.display_name,
+                "photo_url": account.photo_url,
+                "checked_at": now_iso,
+            }
+        )
+    else:
+        if body.get("clear_all") and (
+            account.uid == room_doc.get("owner_uid") or account.platform_admin
+        ):
+            checked_by = []
+        else:
+            checked_by = [c for c in checked_by if c.get("uid") != account.uid]
+
+    target_item["checked_by"] = checked_by
+    target_item["checked"] = len(checked_by) > 0
+
+    await db_mod.rooms.update_one(
+        {"room_name": room_doc["room_name"]},
+        {"$set": {"checklist": checklist, "updated_at": now}},
+    )
+    return {
+        "room_name": room_doc["room_name"],
+        "access_code": _extract_access_code(room_doc),
+        "item": target_item,
+        "checklist": checklist,
+    }
+
+
+@router.delete("/v1/convoy/rooms/{code_or_room_name}/checklist/{item_id}")
+@router.delete("/convoy/rooms/{code_or_room_name}/checklist/{item_id}", include_in_schema=False)
+async def delete_convoy_checklist_item(
+    code_or_room_name: str,
+    item_id: str,
+    account: Account = Depends(current_account),
+):
+    """Supprime un élément de la checklist (autorisé au créateur de l'élément ou au Leader du convoi)."""
+    room_doc = await _find_convoy_room(code_or_room_name, include_finished=True)
+    if not can_join_room(account, room_doc):
+        raise HTTPException(status_code=403, detail="Accès refusé à ce salon.")
+    _assert_convoy_editable(room_doc)
+
+    created_at_iso = _ensure_created_at_iso(room_doc)
+    checklist = _normalize_checklist(room_doc.get("checklist"), created_at_iso)
+    target_item = next((it for it in checklist if it.get("id") == item_id), None)
+    if target_item is None:
+        raise HTTPException(status_code=404, detail="Élément de checklist introuvable.")
+
+    is_leader = account.uid == room_doc.get("owner_uid") or account.platform_admin
+    if not is_leader and target_item.get("created_by_uid") != account.uid:
+        raise HTTPException(
+            status_code=403,
+            detail="Seul le Leader ou l'auteur de cet élément peut le supprimer.",
+        )
+
+    new_checklist = [it for it in checklist if it.get("id") != item_id]
+    now = datetime.now(UTC)
+    await db_mod.rooms.update_one(
+        {"room_name": room_doc["room_name"]},
+        {"$set": {"checklist": new_checklist, "updated_at": now}},
+    )
+    return {
+        "room_name": room_doc["room_name"],
+        "access_code": _extract_access_code(room_doc),
+        "deleted_id": item_id,
+        "checklist": new_checklist,
+    }
+
+
+@router.post("/v1/convoy/rooms/{code_or_room_name}/pinpoints")
+@router.post("/convoy/rooms/{code_or_room_name}/pinpoints", include_in_schema=False)
+async def add_convoy_pinpoint(
+    code_or_room_name: str,
+    body: dict[str, Any],
+    account: Account = Depends(current_account),
+):
+    """Ajoute un point d'intérêt tactique partagé sur la carte (bivouac, danger, carburant, photo)."""
+    room_doc = await _find_convoy_room(code_or_room_name, include_finished=True)
+    if not can_join_room(account, room_doc):
+        raise HTTPException(status_code=403, detail="Accès refusé à ce salon.")
+    _assert_convoy_editable(room_doc)
+
+    lat = body.get("lat")
+    lng = body.get("lng")
+    if not isinstance(lat, (int, float)) or not isinstance(lng, (int, float)):
+        raise HTTPException(status_code=422, detail="Les coordonnées GPS lat et lng sont requises.")
+
+    kind = str(body.get("kind") or "bivouac").strip().lower()
+    if kind not in {"bivouac", "danger", "fuel", "photo", "waypoint"}:
+        kind = "bivouac"
+    default_labels = {
+        "bivouac": "Zone Bivouac",
+        "danger": "Passage technique / Sable mou",
+        "fuel": "Ravitaillement / Eau",
+        "photo": "Point de vue",
+        "waypoint": "Point de repère",
+    }
+    label = str(body.get("label") or default_labels.get(kind, "Repère")).strip()[:80]
+    now = datetime.now(UTC)
+
+    pinpoints: list[dict[str, Any]] = [
+        dict(p) for p in (room_doc.get("pinpoints") or []) if isinstance(p, dict)
+    ]
+    new_pin = {
+        "id": f"pin_{uuid.uuid4().hex[:8]}",
+        "kind": kind,
+        "label": label,
+        "lat": round(float(lat), 6),
+        "lng": round(float(lng), 6),
+        "created_by_uid": account.uid,
+        "created_by_name": account.display_name,
+        "created_at": now.isoformat(),
+    }
+    pinpoints.append(new_pin)
+    pinpoints = pinpoints[-100:]
+
+    await db_mod.rooms.update_one(
+        {"room_name": room_doc["room_name"]},
+        {"$set": {"pinpoints": pinpoints, "updated_at": now}},
+    )
+    return {
+        "room_name": room_doc["room_name"],
+        "access_code": room_doc.get("access_code"),
+        "pinpoint": new_pin,
+        "pinpoints": pinpoints,
+    }
+
+
+@router.delete("/v1/convoy/rooms/{code_or_room_name}/pinpoints/{pin_id}")
+@router.delete("/convoy/rooms/{code_or_room_name}/pinpoints/{pin_id}", include_in_schema=False)
+async def delete_convoy_pinpoint(
+    code_or_room_name: str,
+    pin_id: str,
+    account: Account = Depends(current_account),
+):
+    """Supprime un point d'intérêt tactique de la carte."""
+    room_doc = await _find_convoy_room(code_or_room_name, include_finished=True)
+    if not can_join_room(account, room_doc):
+        raise HTTPException(status_code=403, detail="Accès refusé à ce salon.")
+    _assert_convoy_editable(room_doc)
+
+    pinpoints: list[dict[str, Any]] = [
+        dict(p) for p in (room_doc.get("pinpoints") or []) if isinstance(p, dict)
+    ]
+    target = next((p for p in pinpoints if p.get("id") == pin_id), None)
+    if target is None:
+        raise HTTPException(status_code=404, detail="Point d'intérêt introuvable.")
+
+    is_leader = account.uid == room_doc.get("owner_uid") or account.platform_admin
+    if not is_leader and target.get("created_by_uid") != account.uid:
+        raise HTTPException(status_code=403, detail="Seul le Leader ou l'auteur peut supprimer ce repère.")
+
+    new_pins = [p for p in pinpoints if p.get("id") != pin_id]
+    now = datetime.now(UTC)
+    await db_mod.rooms.update_one(
+        {"room_name": room_doc["room_name"]},
+        {"$set": {"pinpoints": new_pins, "updated_at": now}},
+    )
+    return {
+        "room_name": room_doc["room_name"],
+        "access_code": room_doc.get("access_code"),
+        "deleted_id": pin_id,
+        "pinpoints": new_pins,
+    }
+
+
+@router.post("/v1/convoy/rooms/{code_or_room_name}/telemetry/sync")
+@router.post("/convoy/rooms/{code_or_room_name}/telemetry/sync", include_in_schema=False)
+async def sync_convoy_telemetry_batch(
+    code_or_room_name: str,
+    body: dict[str, Any],
+    account: Account = Depends(current_account),
+):
+    """Synchronise un lot de positions GPS (stockées hors-ligne ou relayées via LoRa Mesh) avec déduplication."""
+    room_doc = await _find_convoy_room(code_or_room_name, include_finished=True)
+    if not can_join_room(account, room_doc):
+        raise HTTPException(status_code=403, detail="Accès refusé à ce salon.")
+
+    points = body.get("points")
+    if not isinstance(points, list) or not points:
+        raise HTTPException(status_code=422, detail="Une liste non vide 'points' est requise.")
+    if len(points) > 1000:
+        raise HTTPException(status_code=422, detail="Maximum 1000 points par lot de synchronisation.")
+
+    room_name = room_doc["room_name"]
+    allowed_uids = set(room_doc.get("participant_uids") or [])
+    now = datetime.now(UTC)
+    now_ms = now.timestamp() * 1000.0
+
+    created_at = room_doc.get("created_at")
+    if isinstance(created_at, datetime):
+        start_ms = (created_at if created_at.tzinfo else created_at.replace(tzinfo=UTC)).timestamp() * 1000.0
+    else:
+        start_ms = now_ms
+
+    ops: list[UpdateOne] = []
+    sos_alerts: list[dict[str, Any]] = []
+
+    for pt in points:
+        if not isinstance(pt, dict):
+            continue
+        lat = pt.get("lat")
+        lng = pt.get("lng")
+        if not isinstance(lat, (int, float)) or not isinstance(lng, (int, float)):
+            continue
+
+        raw_source = pt.get("participant") or pt.get("source_uid")
+        if isinstance(raw_source, str) and raw_source.strip() in allowed_uids:
+            source_uid = raw_source.strip()
+        else:
+            source_uid = account.uid
+
+        relayed_by = account.uid if source_uid != account.uid else pt.get("relayed_by")
+        capture_ts = float(pt.get("capture_ts") or pt.get("ts") or now_ms)
+        pts_ms = max(0.0, capture_ts - start_ms)
+        seq_num = pt.get("seq_num")
+        transport = str(pt.get("transport") or ("lora_mesh" if relayed_by else "offline_sync"))
+        is_sos = bool(pt.get("sos"))
+
+        gps_doc: dict[str, Any] = {
+            "lat": float(lat),
+            "lng": float(lng),
+            "altitude": float(pt.get("altitude") or 0.0),
+        }
+        if pt.get("bearing") is not None:
+            gps_doc["bearing"] = float(pt["bearing"])
+
+        tele_doc: dict[str, Any] = {
+            "role": "leader" if source_uid == room_doc.get("owner_uid") else "member",
+            "speed": float(pt.get("speed") or 0.0),
+            "transport": transport,
+            "sos": is_sos,
+            "gps": gps_doc,
+        }
+        for optional_key in ("battery_v", "temp_c", "rssi_dbm", "snr_db", "seq_num", "ttl_hops"):
+            if pt.get(optional_key) is not None:
+                tele_doc[optional_key] = pt[optional_key]
+        if relayed_by:
+            tele_doc["relayed_by"] = relayed_by
+
+        dedup_filter: dict[str, Any] = {
+            "room_name": room_name,
+            "participant": source_uid,
+            "capture_ts": capture_ts,
+        }
+        if seq_num is not None:
+            dedup_filter = {
+                "room_name": room_name,
+                "participant": source_uid,
+                "telemetry.seq_num": int(seq_num),
+                "capture_ts": capture_ts,
+            }
+
+        doc_to_set = {
+            "room_name": room_name,
+            "participant": source_uid,
+            "ts": capture_ts,
+            "capture_ts": capture_ts,
+            "pts_ms": pts_ms,
+            "server_ts": now_ms,
+            "telemetry": tele_doc,
+            "inserted_at": now,
+        }
+        ops.append(UpdateOne(dedup_filter, {"$setOnInsert": doc_to_set}, upsert=True))
+
+        if is_sos:
+            sos_alerts.append(
+                {
+                    "room_name": room_name,
+                    "participant": source_uid,
+                    "type": "SOS_CONVOY",
+                    "value": 1.0,
+                    "message": str(pt.get("message") or f"Alerte SOS émise par {source_uid}"),
+                    "lat": float(lat),
+                    "lng": float(lng),
+                    "transport": transport,
+                    "pts_ms": pts_ms,
+                    "ts": capture_ts,
+                    "inserted_at": now,
+                }
+            )
+
+    inserted_count = 0
+    if ops:
+        res = await db_mod.col.bulk_write(ops, ordered=False)
+        inserted_count = res.upserted_count
+
+    if sos_alerts:
+        await db_mod.alerts.insert_many(sos_alerts)
+
+    return {
+        "room_name": room_name,
+        "received": len(points),
+        "inserted": inserted_count,
+        "deduplicated": len(ops) - inserted_count,
+        "sos_alerts_recorded": len(sos_alerts),
+    }
+
+
+@router.post("/v1/convoy/rooms/{code_or_room_name}/sos")
+@router.post("/convoy/rooms/{code_or_room_name}/sos", include_in_schema=False)
+async def trigger_convoy_sos(
+    code_or_room_name: str,
+    body: dict[str, Any],
+    account: Account = Depends(current_account),
+):
+    """Déclenche ou lève une alerte SOS / incident pour un véhicule du convoi."""
+    room_doc = await _find_convoy_room(code_or_room_name)
+    if not can_join_room(account, room_doc):
+        raise HTTPException(status_code=403, detail="Accès refusé à ce salon.")
+
+    alert_type = str(body.get("type") or "sos").strip().lower()
+    room_name = room_doc["room_name"]
+    now = datetime.now(UTC)
+    now_ms = now.timestamp() * 1000.0
+
+    if alert_type == "clear":
+        await db_mod.rooms.update_one(
+            {"room_name": room_name},
+            {
+                "$unset": {f"vehicle_map.{account.uid}.active_alert": ""},
+                "$set": {"updated_at": now},
+            },
+        )
+        return {"room_name": room_name, "uid": account.uid, "active_alert": None}
+
+    message = (
+        str(body.get("message")).strip()[:200]
+        if body.get("message")
+        else f"SOS déclenché par {account.display_name}"
+    )
+    lat = body.get("lat")
+    lng = body.get("lng")
+    alert_payload = {
+        "type": alert_type.upper(),
+        "message": message,
+        "lat": float(lat) if isinstance(lat, (int, float)) else None,
+        "lng": float(lng) if isinstance(lng, (int, float)) else None,
+        "triggered_at": now.isoformat(),
+    }
+    await db_mod.rooms.update_one(
+        {"room_name": room_name},
+        {
+            "$set": {
+                f"vehicle_map.{account.uid}.active_alert": alert_payload,
+                "updated_at": now,
+            }
+        },
+    )
+    await db_mod.alerts.insert_one(
+        {
+            "room_name": room_name,
+            "participant": account.uid,
+            "type": f"CONVOY_{alert_type.upper()}",
+            "value": 1.0,
+            "message": message,
+            "lat": alert_payload["lat"],
+            "lng": alert_payload["lng"],
+            "pts_ms": 0.0,
+            "ts": now_ms,
+            "inserted_at": now,
+        }
+    )
+    return {"room_name": room_name, "uid": account.uid, "active_alert": alert_payload}
+
+
+async def _compute_convoy_summary_and_tracks(
+    room_doc: dict[str, Any],
+    *,
+    include_tracks: bool = False,
+    max_points_per_vehicle: int = 300,
+) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]]]:
+    """Calcule les statistiques globales d'un convoi et (optionnellement) les traces GPS réelles par véhicule."""
+    room_name = room_doc["room_name"]
+    cursor = (
+        db_mod.col.find(
+            {"room_name": room_name},
+            {"_id": 0, "participant": 1, "capture_ts": 1, "ts": 1, "telemetry": 1},
+        )
+        .sort("capture_ts", 1)
+        .limit(10_000)
+    )
+    raw_docs = await cursor.to_list(length=10_000)
+
+    by_vehicle: dict[str, list[dict[str, Any]]] = {}
+    max_speed = 0.0
+    max_alt: float | None = None
+    min_alt: float | None = None
+
+    for doc in raw_docs:
+        raw_p = str(doc.get("participant") or "").split(":", 1)[0]
+        if not raw_p:
+            continue
+        tele = doc.get("telemetry") if isinstance(doc.get("telemetry"), dict) else {}
+        gps = tele.get("gps") if isinstance(tele.get("gps"), dict) else {}
+        lat = gps.get("lat")
+        lng = gps.get("lng")
+        if not isinstance(lat, (int, float)) or not isinstance(lng, (int, float)):
+            continue
+        speed = float(tele.get("speed") or 0.0)
+        alt = float(gps.get("altitude") or 0.0)
+        if speed > max_speed:
+            max_speed = speed
+        if max_alt is None or alt > max_alt:
+            max_alt = alt
+        if min_alt is None or alt < min_alt:
+            min_alt = alt
+
+        by_vehicle.setdefault(raw_p, []).append(
+            {
+                "lat": round(float(lat), 6),
+                "lng": round(float(lng), 6),
+                "altitude": round(alt, 1),
+                "speed": round(speed, 1),
+                "transport": str(tele.get("transport") or "4g"),
+                "sos": bool(tele.get("sos")),
+                "ts": float(doc.get("capture_ts") or doc.get("ts") or 0.0),
+            }
+        )
+
+    vehicle_distances: dict[str, float] = {}
+    sampled_tracks: dict[str, list[dict[str, Any]]] = {}
+    for uid, pts in by_vehicle.items():
+        dist = 0.0
+        for i in range(1, len(pts)):
+            d = _haversine_km(
+                pts[i - 1]["lat"],
+                pts[i - 1]["lng"],
+                pts[i]["lat"],
+                pts[i]["lng"],
+            )
+            # Ignorer les sauts GPS aberrants (> 25 km entre deux points consécutifs)
+            if d <= 25.0:
+                dist += d
+        vehicle_distances[uid] = round(dist, 2)
+        if include_tracks:
+            if len(pts) <= max_points_per_vehicle:
+                sampled_tracks[uid] = pts
+            else:
+                step = max(1, len(pts) // max_points_per_vehicle)
+                sampled = pts[::step]
+                if sampled[-1] != pts[-1]:
+                    sampled.append(pts[-1])
+                sampled_tracks[uid] = sampled
+
+    actual_distance_km = round(max(vehicle_distances.values(), default=0.0), 2)
+    alerts_count = await db_mod.alerts.count_documents({"room_name": room_name})
+    checklist = [it for it in (room_doc.get("checklist") or []) if isinstance(it, dict)]
+    checklist_done = sum(1 for it in checklist if _is_checklist_item_ready(it))
+    hist_participants = _serialize_participants(room_doc, use_history=True)
+    planned_route = list(room_doc.get("planned_route") or [])
+
+    summary = {
+        "total_participants": len(hist_participants),
+        "total_telemetry_points": len(raw_docs),
+        "planned_distance_km": float(
+            room_doc.get("planned_distance_km")
+            or _compute_route_distance_km(planned_route)
+        ),
+        "actual_distance_km": actual_distance_km,
+        "vehicle_distances_km": vehicle_distances,
+        "max_speed_kmh": round(max_speed, 1),
+        "max_altitude_m": round(max_alt, 1) if max_alt is not None else 0.0,
+        "min_altitude_m": round(min_alt, 1) if min_alt is not None else 0.0,
+        "checklist_completed_count": checklist_done,
+        "checklist_total_count": len(checklist),
+        "alerts_count": int(alerts_count),
+    }
+    return summary, sampled_tracks
+
+
+@router.post("/v1/convoy/rooms/{code_or_room_name}/leave")
+@router.post("/convoy/rooms/{code_or_room_name}/leave", include_in_schema=False)
+async def leave_convoy_room(
+    code_or_room_name: str,
+    request: Request,
+    body: dict[str, Any] | None = Body(default=None),
+    account: Account = Depends(current_account),
+):
+    """Permet à un pilote (y compris le Leader) de quitter sans fermer le salon : si le Leader part, V2 devient Leader."""
+    room_doc = await _find_convoy_room(code_or_room_name, include_finished=True)
+    if not can_join_room(account, room_doc):
+        raise HTTPException(status_code=403, detail="Accès refusé à ce salon.")
+
+    room_name = room_doc["room_name"]
+    if room_doc.get("finished"):
+        return {
+            "room_name": room_name,
+            "left": True,
+            "finished": True,
+            "uid": account.uid,
+            "new_owner_uid": room_doc.get("owner_uid"),
+            "leader_transferred": False,
+        }
+
+    keep_open = bool((body or {}).get("keep_open", False))
+    now = datetime.now(UTC)
+    remaining_uids = [
+        u for u in (room_doc.get("participant_uids") or []) if u != account.uid
+    ]
+    recording_ops = [
+        u for u in (room_doc.get("recording_operator_uids") or []) if u != account.uid
+    ]
+    raw_vmap = room_doc.get("vehicle_map")
+    vehicle_map: dict[str, Any] = (
+        {k: dict(v) if isinstance(v, dict) else v for k, v in raw_vmap.items()}
+        if isinstance(raw_vmap, dict)
+        else {}
+    )
+
+    if not remaining_uids and keep_open:
+        await _remove_livekit_participant(room_name, account.uid)
+        await db_mod.rooms.update_one(
+            {"room_name": room_name},
+            {"$set": {"participants": [], "count": 0, "updated_at": now}},
+        )
+        return {
+            "room_name": room_name,
+            "left": True,
+            "finished": False,
+            "uid": account.uid,
+            "new_owner_uid": room_doc.get("owner_uid"),
+            "leader_transferred": False,
+        }
+
+    vehicle_map.pop(account.uid, None)
+
+    # Si plus aucun véhicule ne reste dans le convoi, on clôture proprement le salon vide tout en préservant l'historique
+    if not remaining_uids:
+        summary, _ = await _compute_convoy_summary_and_tracks(room_doc, include_tracks=False)
+        await db_mod.rooms.update_one(
+            {"room_name": room_name},
+            {
+                "$set": {
+                    "participant_uids": [],
+                    "recording_operator_uids": [],
+                    "vehicle_map": {},
+                    "participants": [],
+                    "count": 0,
+                    "recording": False,
+                    "finished": True,
+                    "ended_at": now,
+                    "summary": summary,
+                    "updated_at": now,
+                }
+            },
+        )
+        await _close_livekit_room(room_name, getattr(request.app.state, "redis", None))
+        return {
+            "room_name": room_name,
+            "left": True,
+            "finished": True,
+            "uid": account.uid,
+            "new_owner_uid": None,
+            "leader_transferred": False,
+        }
+
+    # Passation automatique du rôle Leader au véhicule suivant (V2) si le Leader quitte le convoi
+    was_leader = account.uid == room_doc.get("owner_uid")
+    if was_leader:
+        new_owner_uid = remaining_uids[0]
+        if new_owner_uid not in recording_ops:
+            recording_ops.append(new_owner_uid)
+        if isinstance(vehicle_map.get(new_owner_uid), dict):
+            vehicle_map[new_owner_uid]["role"] = "leader"
+        else:
+            vehicle_map[new_owner_uid] = {"name": new_owner_uid, "role": "leader"}
+    else:
+        new_owner_uid = room_doc.get("owner_uid")
+
+    await db_mod.rooms.update_one(
+        {"room_name": room_name},
+        {
+            "$set": {
+                "owner_uid": new_owner_uid,
+                "participant_uids": remaining_uids,
+                "recording_operator_uids": recording_ops,
+                "vehicle_map": vehicle_map,
+                "updated_at": now,
+            }
+        },
+    )
+    await _remove_livekit_participant(room_name, account.uid)
+    return {
+        "room_name": room_name,
+        "left": True,
+        "finished": False,
+        "uid": account.uid,
+        "new_owner_uid": new_owner_uid,
+        "leader_transferred": was_leader,
+    }
+
+
+@router.post("/v1/convoy/rooms/{code_or_room_name}/end")
+@router.post("/convoy/rooms/{code_or_room_name}/end", include_in_schema=False)
+async def end_convoy_room(
+    code_or_room_name: str,
+    request: Request,
+    account: Account = Depends(current_account),
+):
+    """Clôture définitivement le salon pour tout le convoi, archive le résumé d'expédition et détruit la room LiveKit."""
+    room_doc = await _find_convoy_room(code_or_room_name, include_finished=True)
+    if account.uid != room_doc.get("owner_uid") and not account.platform_admin:
+        raise HTTPException(
+            status_code=403,
+            detail="Seul le Leader actif du salon peut clôturer l'expédition.",
+        )
+
+    room_name = room_doc["room_name"]
+    now = datetime.now(UTC)
+    summary, _ = await _compute_convoy_summary_and_tracks(room_doc, include_tracks=False)
+    await db_mod.rooms.update_one(
+        {"room_name": room_name},
+        {
+            "$set": {
+                "finished": True,
+                "ended_at": now,
+                "ended_by_uid": account.uid,
+                "summary": summary,
+                "count": 0,
+                "participants": [],
+                "recording": False,
+                "updated_at": now,
+            }
+        },
+    )
+    await _close_livekit_room(room_name, getattr(request.app.state, "redis", None))
+    return {
+        "room_name": room_name,
+        "access_code": _extract_access_code(room_doc),
+        "finished": True,
+        "ended_at": _to_iso_utc(now) or now.isoformat(),
+        "summary": summary,
+    }
+
+
+@router.get("/v1/convoy/history")
+@router.get("/convoy/history", include_in_schema=False)
+async def list_convoy_history(
+    limit: int = Query(default=30, ge=1, le=100),
+    account: Account = Depends(current_account),
+):
+    """Retourne l'historique complet des convois (actifs et terminés) auxquels l'utilisateur a participé."""
+    query = {
+        "mode": "convoy",
+        "$or": [
+            {"owner_uid": account.uid},
+            {"participant_uids": account.uid},
+            {"history_participant_uids": account.uid},
+        ],
+    }
+    docs = (
+        await db_mod.rooms.find(query, {"_id": 0})
+        .sort("created_at", -1)
+        .limit(max(limit * 3, 200))
+        .to_list(length=max(limit * 3, 200))
+    )
+
+    convoys: list[dict[str, Any]] = []
+    for doc in docs:
+        participants = _serialize_participants(doc, use_history=True)
+        created_at_iso = _ensure_created_at_iso(doc)
+        ended_at_iso = _to_iso_utc(doc.get("ended_at"))
+        start_date_iso = (
+            _to_iso_utc(doc.get("start_date") or doc.get("scheduled_at"))
+            or created_at_iso
+        )
+        end_date_iso = _to_iso_utc(doc.get("end_date") or doc.get("scheduled_end_at"))
+        finished = _is_convoy_finished(doc)
+        access_code = _extract_access_code(doc)
+
+        checklist = _normalize_checklist(doc.get("checklist"), created_at_iso)
+        checklist_done = sum(1 for it in checklist if _is_checklist_item_ready(it))
+        checklist_total = len(checklist)
+
+        planned_route = list(doc.get("planned_route") or [])
+        planned_dist = float(
+            doc.get("planned_distance_km")
+            or _compute_route_distance_km(planned_route)
+        )
+
+        raw_summary = doc.get("summary")
+        if isinstance(raw_summary, dict):
+            summary = {
+                **raw_summary,
+                "checklist_completed_count": checklist_done,
+                "checklist_total_count": checklist_total,
+            }
+        else:
+            summary = {
+                "total_participants": len(participants),
+                "planned_distance_km": planned_dist,
+                "actual_distance_km": 0.0,
+                "max_speed_kmh": 0.0,
+                "checklist_completed_count": checklist_done,
+                "checklist_total_count": checklist_total,
+                "alerts_count": 0,
+            }
+
+        convoys.append(
+            {
+                "room_name": doc["room_name"],
+                "access_code": access_code,
+                "title": doc.get("title") or doc["room_name"],
+                "owner_uid": doc.get("owner_uid"),
+                "is_leader": account.uid == doc.get("owner_uid"),
+                "finished": finished,
+                "locked": bool(doc.get("locked")),
+                "start_date": start_date_iso,
+                "end_date": end_date_iso,
+                "created_at": created_at_iso,
+                "ended_at": ended_at_iso,
+                "planned_route": planned_route,
+                "planned_distance_km": planned_dist,
+                "checklist_completed_count": checklist_done,
+                "checklist_total_count": checklist_total,
+                "participants": participants,
+                "summary": summary,
+            }
+        )
+
+    convoys.sort(
+        key=lambda item: (
+            item["created_at"],
+            item.get("start_date") or "",
+            item["room_name"],
+        ),
+        reverse=True,
+    )
+    convoys = convoys[:limit]
+
+    return {
+        "count": len(convoys),
+        "convoys": convoys,
+    }
+
+
+@router.get("/v1/convoy/rooms/{code_or_room_name}/summary")
+@router.get("/convoy/rooms/{code_or_room_name}/summary", include_in_schema=False)
+async def get_convoy_room_summary(
+    code_or_room_name: str,
+    account: Account = Depends(current_account),
+):
+    """Retourne le dossier complet d'un convoi (dates, participants avec photos, tracé prévu, trace GPS réelle, checklist et alertes)."""
+    room_doc = await _find_convoy_room(code_or_room_name, include_finished=True)
+    if not can_join_room(account, room_doc):
+        raise HTTPException(status_code=403, detail="Accès refusé à ce convoi.")
+
+    room_name = room_doc["room_name"]
+    created_at_iso = _ensure_created_at_iso(room_doc)
+    ended_at_iso = _to_iso_utc(room_doc.get("ended_at"))
+    start_date_iso = (
+        _to_iso_utc(room_doc.get("start_date") or room_doc.get("scheduled_at"))
+        or created_at_iso
+    )
+    end_date_iso = _to_iso_utc(room_doc.get("end_date") or room_doc.get("scheduled_end_at"))
+    finished = _is_convoy_finished(room_doc)
+    access_code = _extract_access_code(room_doc)
+
+    summary, recorded_tracks = await _compute_convoy_summary_and_tracks(
+        room_doc,
+        include_tracks=True,
+    )
+    participants = _serialize_participants(room_doc, use_history=True)
+    planned_route = list(room_doc.get("planned_route") or [])
+    checklist = _normalize_checklist(room_doc.get("checklist"), created_at_iso)
+
+    alerts_docs = (
+        await db_mod.alerts.find({"room_name": room_name}, {"_id": 0})
+        .sort("ts", -1)
+        .limit(100)
+        .to_list(length=100)
+    )
+    for a in alerts_docs:
+        if isinstance(a.get("inserted_at"), datetime):
+            a["inserted_at"] = _to_iso_utc(a["inserted_at"])
+
+    return {
+        "room_name": room_name,
+        "access_code": access_code,
+        "title": room_doc.get("title") or room_name,
+        "owner_uid": room_doc.get("owner_uid"),
+        "is_leader": account.uid == room_doc.get("owner_uid"),
+        "finished": finished,
+        "start_date": start_date_iso,
+        "end_date": end_date_iso,
+        "created_at": created_at_iso,
+        "ended_at": ended_at_iso,
+        "participants": participants,
+        "planned_route": planned_route,
+        "planned_distance_km": float(
+            room_doc.get("planned_distance_km")
+            or _compute_route_distance_km(planned_route)
+        ),
+        "checklist": checklist,
+        "pinpoints": list(room_doc.get("pinpoints") or []),
+        "alerts": alerts_docs,
+        "summary": summary,
+        "recorded_tracks": recorded_tracks,
+    }
+
+
+@router.get("/v1/convoy/rooms/{code_or_room_name}/export.gpx")
+@router.get("/convoy/rooms/{code_or_room_name}/export.gpx", include_in_schema=False)
+async def export_convoy_room_gpx(
+    code_or_room_name: str,
+    account: Account = Depends(current_account),
+):
+    """Exporte le tracé prévu, les pinpoints tactiques et les traces GPS réelles du convoi au format standard GPX 1.1."""
+    room_doc = await _find_convoy_room(code_or_room_name, include_finished=True)
+    if not can_join_room(account, room_doc):
+        raise HTTPException(status_code=403, detail="Accès refusé à ce convoi.")
+
+    _, recorded_tracks = await _compute_convoy_summary_and_tracks(
+        room_doc,
+        include_tracks=True,
+        max_points_per_vehicle=2000,
+    )
+    title = xml_escape(str(room_doc.get("title") or room_doc["room_name"]))
+    code = xml_escape(str(room_doc.get("access_code") or "WAYKOO"))
+    participants_by_uid = {
+        p["uid"]: p for p in _serialize_participants(room_doc, use_history=True)
+    }
+
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<gpx version="1.1" creator="Waykoo 4x4 Expedition" xmlns="http://www.topografix.com/GPX/1/1">',
+        f"  <metadata><name>{title} ({code})</name></metadata>",
+    ]
+
+    for pin in room_doc.get("pinpoints") or []:
+        if not isinstance(pin, dict):
+            continue
+        p_lat = pin.get("lat")
+        p_lng = pin.get("lng")
+        if isinstance(p_lat, (int, float)) and isinstance(p_lng, (int, float)):
+            p_name = xml_escape(str(pin.get("label") or pin.get("kind") or "Repère"))
+            p_type = xml_escape(str(pin.get("kind") or "waypoint"))
+            lines.append(
+                f'  <wpt lat="{p_lat:.6f}" lon="{p_lng:.6f}"><name>{p_name}</name><type>{p_type}</type></wpt>'
+            )
+
+    planned_route = list(room_doc.get("planned_route") or [])
+    if planned_route:
+        lines.append(f"  <rte><name>Tracé prévu — {title}</name>")
+        for wp in planned_route:
+            w_name = xml_escape(str(wp.get("name") or "Étape"))
+            lines.append(
+                f'    <rtept lat="{float(wp["lat"]):.6f}" lon="{float(wp["lng"]):.6f}"><name>{w_name}</name></rtept>'
+            )
+        lines.append("  </rte>")
+
+    for uid, pts in recorded_tracks.items():
+        p_info = participants_by_uid.get(uid) or {}
+        trk_name = xml_escape(
+            f"{p_info.get('slot', '')} {p_info.get('name', uid)} ({p_info.get('vehicle_name', '4x4')})".strip()
+        )
+        lines.append(f"  <trk><name>{trk_name}</name><trkseg>")
+        for pt in pts:
+            ele = float(pt.get("altitude") or 0.0)
+            lines.append(
+                f'    <trkpt lat="{float(pt["lat"]):.6f}" lon="{float(pt["lng"]):.6f}"><ele>{ele:.1f}</ele></trkpt>'
+            )
+        lines.append("  </trkseg></trk>")
+
+    lines.append("</gpx>")
+    gpx_xml = "\n".join(lines)
+    filename = f"waykoo-{code.lower()}.gpx"
+    return Response(
+        content=gpx_xml,
+        media_type="application/gpx+xml",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/v1/convoy/rooms/{code_or_room_name}/telemetry")
+@router.get("/convoy/rooms/{code_or_room_name}/telemetry", include_in_schema=False)
+async def get_convoy_telemetry_history(
+    code_or_room_name: str,
+    limit: int = 2000,
+    account: Account = Depends(current_account),
+):
+    """Retourne l'historique GPS ordonné d'un salon pour le replay post-expédition (Journal du Trip)."""
+    room_doc = await _find_convoy_room(code_or_room_name, include_finished=True)
+    if not can_join_room(account, room_doc):
+        raise HTTPException(status_code=403, detail="Accès refusé à ce salon.")
+
+    safe_limit = max(1, min(10_000, int(limit)))
+    room_name = room_doc["room_name"]
+    cursor = (
+        db_mod.col.find({"room_name": room_name}, {"_id": 0, "_id_redis": 0, "packet_b64": 0})
+        .sort("capture_ts", 1)
+        .limit(safe_limit)
+    )
+    items = await cursor.to_list(length=safe_limit)
+    for item in items:
+        if isinstance(item.get("inserted_at"), datetime):
+            item["inserted_at"] = item["inserted_at"].isoformat()
+    return {
+        "room_name": room_name,
+        "access_code": room_doc.get("access_code"),
+        "count": len(items),
+        "items": items,
+    }

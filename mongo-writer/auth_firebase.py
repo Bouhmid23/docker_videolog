@@ -1,25 +1,261 @@
-"""Authentification Firebase et autorisations multi-tenant (MongoDB = source de vérité)."""
+"""Authentification Waykoo : jetons rapides mobiles (wk1.*) et comptes Firebase."""
 import asyncio
+import base64
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+import hashlib
+import hmac
+import json
 import logging
 import os
-from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+import time
 
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from db import memberships_col, users_col
+import db as db_mod
 
 log = logging.getLogger(__name__)
 
-FIREBASE_PROJECT_ID = os.environ.get("FIREBASE_PROJECT_ID")
+FIREBASE_PROJECT_ID = os.environ.get("FIREBASE_PROJECT_ID") or "waykoo"
 FIREBASE_SERVICE_ACCOUNT_FILE = os.environ.get(
     "FIREBASE_SERVICE_ACCOUNT_FILE",
     "/run/secrets/firebase/firebase-service-account.json",
 )
-LEGACY_OPEN_ROOMS = os.environ.get("LEGACY_OPEN_ROOMS", "false").strip().lower() == "true"
+WAYKOO_JWT_SECRET = (
+    os.environ.get("WAYKOO_JWT_SECRET")
+    or os.environ.get("LIVEKIT_API_SECRET")
+    or "waykoo-dev-secret"
+)
+WAYKOO_TOKEN_PREFIX = "wk1."
+WAYKOO_QR_PREFIX = "wkq1."
+WAYKOO_QR_URI_SCHEME = "waykoo://join?t="
+DEFAULT_QR_TTL_SECONDS = 300
+LEGACY_DEFAULT_VEHICLE_NAMES = {"4x4 waykoo"}
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def clean_vehicle_name(raw: object) -> str:
+    """Normalise un modèle de véhicule et purge l'ancien défaut implicite « 4x4 Waykoo »."""
+    if not isinstance(raw, str):
+        return ""
+    val = raw.strip()[:60]
+    if val.casefold() in LEGACY_DEFAULT_VEHICLE_NAMES:
+        return ""
+    return val
+
+
+def _qr_signing_key() -> bytes:
+    """Dérive une clé HMAC distincte pour les jetons QR afin d'isoler strictement wk1.* et wkq1.*."""
+    return hmac.new(
+        WAYKOO_JWT_SECRET.encode("utf-8"),
+        b"waykoo-qr-invite-v1",
+        hashlib.sha256,
+    ).digest()
+
+
+def _b64url_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(encoded: str) -> bytes:
+    padding = "=" * (-len(encoded) % 4)
+    return base64.urlsafe_b64decode(encoded + padding)
+
+
+def issue_waykoo_guest_token(
+    uid: str,
+    username: str,
+    vehicle_name: str | None = None,
+    ttl_seconds: int = 30 * 86400,
+    *,
+    email: str | None = None,
+    photo_url: str | None = None,
+    auth_provider: str = "waykoo_guest",
+) -> str:
+    """Émet un jeton signé HMAC-SHA256 pour l'authentification mobile Waykoo (invité ou Google)."""
+    now_s = int(time.time())
+    payload: dict = {
+        "iss": "waykoo-guest",
+        "uid": uid,
+        "name": username,
+        "vehicle_name": vehicle_name or "",
+        "email_verified": True,
+        "auth_provider": auth_provider,
+        "iat": now_s,
+        "exp": now_s + max(300, int(ttl_seconds)),
+    }
+    if email:
+        payload["email"] = email.strip().lower()
+    if photo_url:
+        payload["picture"] = photo_url.strip()
+        payload["photo_url"] = photo_url.strip()
+    body_b64 = _b64url_encode(
+        json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    )
+    sig = hmac.new(
+        WAYKOO_JWT_SECRET.encode("utf-8"),
+        body_b64.encode("ascii"),
+        hashlib.sha256,
+    ).digest()
+    return f"{WAYKOO_TOKEN_PREFIX}{body_b64}.{_b64url_encode(sig)}"
+
+
+def verify_waykoo_guest_token(token: str) -> dict | None:
+    """Vérifie un jeton `wk1.<payload>.<sig>` et retourne ses claims ou None si ce n'est pas un jeton Waykoo."""
+    if not token or not token.startswith(WAYKOO_TOKEN_PREFIX):
+        return None
+    rest = token[len(WAYKOO_TOKEN_PREFIX) :]
+    parts = rest.split(".")
+    if len(parts) != 2:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid Waykoo token format.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    body_b64, sig_b64 = parts
+    expected_sig = hmac.new(
+        WAYKOO_JWT_SECRET.encode("utf-8"),
+        body_b64.encode("ascii"),
+        hashlib.sha256,
+    ).digest()
+    try:
+        actual_sig = _b64url_decode(sig_b64)
+    except Exception as error:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid Waykoo token signature encoding.",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from error
+    if not hmac.compare_digest(expected_sig, actual_sig):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid Waykoo token signature.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    try:
+        claims = json.loads(_b64url_decode(body_b64).decode("utf-8"))
+    except Exception as error:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid Waykoo token payload.",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from error
+    if not isinstance(claims, dict) or not claims.get("uid"):
+        raise HTTPException(
+            status_code=401,
+            detail="Waykoo token has no user identity.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    exp = claims.get("exp")
+    if isinstance(exp, (int, float)) and time.time() > exp:
+        raise HTTPException(
+            status_code=401,
+            detail="Waykoo token has expired.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return claims
+
+
+def extract_waykoo_qr_token(raw: str) -> str:
+    """Extrait et valide la forme d'un jeton `wkq1.*` depuis une chaîne brute ou une URI `waykoo://join?t=...`."""
+    if not isinstance(raw, str):
+        raise HTTPException(status_code=422, detail="Jeton QR invalide.")
+    cleaned = raw.strip()
+    if not cleaned or len(cleaned) > 320:
+        raise HTTPException(status_code=422, detail="Format de QR Code invalide ou trop long.")
+    if cleaned.lower().startswith("waykoo://join"):
+        from urllib.parse import parse_qs, urlparse
+
+        parsed = urlparse(cleaned)
+        if parsed.scheme.lower() != "waykoo" or parsed.netloc.lower() != "join":
+            raise HTTPException(status_code=422, detail="URI QR Waykoo non reconnue.")
+        token_list = parse_qs(parsed.query).get("t") or []
+        if not token_list or not token_list[0]:
+            raise HTTPException(status_code=422, detail="Paramètre de jeton manquant dans le QR Code.")
+        cleaned = token_list[0].strip()
+    if not cleaned.startswith(WAYKOO_QR_PREFIX):
+        raise HTTPException(status_code=401, detail="Ce QR Code n'est pas un jeton d'invitation Waykoo valide.")
+    return cleaned
+
+
+def issue_waykoo_room_qr_token(
+    *,
+    room_name: str,
+    access_code: str,
+    qr_version: int = 1,
+    ttl_seconds: int = DEFAULT_QR_TTL_SECONDS,
+) -> dict:
+    """Émet un jeton QR signé HMAC-SHA256 à durée de vie courte (5 min par défaut) lié au salon et à sa version QR."""
+    now_s = int(time.time())
+    safe_ttl = max(60, min(3600, int(ttl_seconds)))
+    exp_s = now_s + safe_ttl
+    payload = {
+        "iss": "waykoo-qr",
+        "r": room_name,
+        "c": access_code,
+        "v": int(qr_version),
+        "iat": now_s,
+        "exp": exp_s,
+    }
+    body_b64 = _b64url_encode(
+        json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    )
+    # Signature HMAC-SHA256 tronquée à 16 octets (128 bits) pour garder un QR Code compact et lisible de loin
+    sig_16 = hmac.new(
+        _qr_signing_key(),
+        body_b64.encode("ascii"),
+        hashlib.sha256,
+    ).digest()[:16]
+    qr_token = f"{WAYKOO_QR_PREFIX}{body_b64}.{_b64url_encode(sig_16)}"
+    return {
+        "qr_token": qr_token,
+        "qr_uri": f"{WAYKOO_QR_URI_SCHEME}{qr_token}",
+        "expires_at": datetime.fromtimestamp(exp_s, UTC).isoformat(),
+        "ttl_seconds": safe_ttl,
+        "qr_version": int(qr_version),
+    }
+
+
+def verify_waykoo_room_qr_token(raw_qr: str) -> dict:
+    """Vérifie la signature cryptographique et l'expiration d'un jeton d'invitation QR `wkq1.*`."""
+    token = extract_waykoo_qr_token(raw_qr)
+    rest = token[len(WAYKOO_QR_PREFIX) :]
+    parts = rest.split(".")
+    if len(parts) != 2:
+        raise HTTPException(status_code=401, detail="Format de jeton QR invalide.")
+    body_b64, sig_b64 = parts
+    expected_sig = hmac.new(
+        _qr_signing_key(),
+        body_b64.encode("ascii"),
+        hashlib.sha256,
+    ).digest()[:16]
+    try:
+        actual_sig = _b64url_decode(sig_b64)
+    except Exception as error:
+        raise HTTPException(status_code=401, detail="Signature QR illisible.") from error
+    if not hmac.compare_digest(expected_sig, actual_sig):
+        raise HTTPException(status_code=401, detail="Signature du QR Code invalide ou falsifiée.")
+    try:
+        claims = json.loads(_b64url_decode(body_b64).decode("utf-8"))
+    except Exception as error:
+        raise HTTPException(status_code=401, detail="Contenu du QR Code corrompu.") from error
+    if (
+        not isinstance(claims, dict)
+        or claims.get("iss") != "waykoo-qr"
+        or not claims.get("r")
+        or not claims.get("c")
+        or not isinstance(claims.get("v"), int)
+    ):
+        raise HTTPException(status_code=401, detail="Jeton QR incomplet.")
+    exp = claims.get("exp")
+    if not isinstance(exp, (int, float)) or time.time() > exp:
+        raise HTTPException(
+            status_code=410,
+            detail="Ce QR Code a expiré. Demandez un QR actualisé ou saisissez le code à 6 caractères.",
+        )
+    return claims
 
 
 def _firebase_app():
@@ -29,23 +265,97 @@ def _firebase_app():
     try:
         return firebase_admin.get_app()
     except ValueError:
-        if not os.path.isfile(FIREBASE_SERVICE_ACCOUNT_FILE):
-            raise HTTPException(
-                status_code=503,
-                detail="Firebase Authentication is not configured on the server.",
-            )
-        options = {"projectId": FIREBASE_PROJECT_ID} if FIREBASE_PROJECT_ID else None
+        if os.path.isfile(FIREBASE_SERVICE_ACCOUNT_FILE):
+            try:
+                with open(FIREBASE_SERVICE_ACCOUNT_FILE, encoding="utf-8") as fh:
+                    cert_data = json.load(fh)
+                cert_project_id = str(cert_data.get("project_id") or "").strip()
+            except Exception:
+                cert_project_id = ""
+
+            # Ignorer l'ancien certificat videolog-on-air si le projet cible est waykoo
+            if cert_project_id and cert_project_id != "videolog-on-air":
+                effective_project_id = cert_project_id or FIREBASE_PROJECT_ID
+                try:
+                    return firebase_admin.initialize_app(
+                        credentials.Certificate(FIREBASE_SERVICE_ACCOUNT_FILE),
+                        options={"projectId": effective_project_id} if effective_project_id else None,
+                    )
+                except Exception as error:
+                    log.exception("Firebase Admin SDK certificate initialization failed")
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Firebase Authentication is unavailable.",
+                    ) from error
+            elif cert_project_id == "videolog-on-air":
+                log.warning(
+                    "Ancien certificat 'videolog-on-air' détecté dans %s ; utilisation de FIREBASE_PROJECT_ID=%s.",
+                    FIREBASE_SERVICE_ACCOUNT_FILE,
+                    FIREBASE_PROJECT_ID,
+                )
+
+        if FIREBASE_PROJECT_ID:
+            try:
+                return firebase_admin.initialize_app(options={"projectId": FIREBASE_PROJECT_ID})
+            except Exception as error:
+                log.exception("Firebase Admin SDK projectId initialization failed")
+                raise HTTPException(
+                    status_code=503,
+                    detail="Firebase Authentication is unavailable.",
+                ) from error
+        raise HTTPException(
+            status_code=503,
+            detail="Firebase Authentication is not configured on the server.",
+        )
+
+
+async def verify_google_or_firebase_id_token(raw_id_token: str) -> dict:
+    """Vérifie un ID Token Firebase (projet waykoo) ou un ID Token Google OAuth2 (Credential Manager)."""
+    if not isinstance(raw_id_token, str) or not raw_id_token.strip():
+        raise HTTPException(status_code=422, detail="Un id_token Google/Firebase est requis.")
+    token = raw_id_token.strip()
+
+    from firebase_admin import auth
+
+    firebase_app = _firebase_app()
+    try:
+        claims = await asyncio.to_thread(
+            auth.verify_id_token,
+            token,
+            check_revoked=False,
+            clock_skew_seconds=30,
+            app=firebase_app,
+        )
+        uid = claims.get("uid") or claims.get("sub")
+        if uid:
+            claims["uid"] = str(uid)
+            return claims
+    except Exception as fb_err:
+        # Repli sur la vérification directe d'un Google ID Token (Credential Manager) via les certificats publics Google
         try:
-            return firebase_admin.initialize_app(
-                credentials.Certificate(FIREBASE_SERVICE_ACCOUNT_FILE),
-                options=options,
+            from google.auth.transport import requests as google_requests
+            from google.oauth2 import id_token as google_id_token
+
+            g_claims = await asyncio.to_thread(
+                google_id_token.verify_oauth2_token,
+                token,
+                google_requests.Request(),
+                clock_skew_in_seconds=30,
             )
-        except Exception as error:
-            log.exception("Firebase Admin SDK initialization failed")
-            raise HTTPException(
-                status_code=503,
-                detail="Firebase Authentication is unavailable.",
-            ) from error
+            sub = g_claims.get("sub") or g_claims.get("uid")
+            if sub:
+                g_claims["uid"] = f"google_{sub}" if not str(sub).startswith("google_") else str(sub)
+                return g_claims
+        except Exception:
+            pass
+        log.warning("Échec de vérification du jeton Google/Firebase : %s", fb_err)
+        raise HTTPException(
+            status_code=401,
+            detail="Le jeton d'authentification Google / Firebase est invalide ou expiré.",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from fb_err
+
+    raise HTTPException(status_code=401, detail="Identité utilisateur absente du jeton Google.")
 
 
 async def firebase_user(
@@ -54,9 +364,13 @@ async def firebase_user(
     if not credentials or credentials.scheme.lower() != "bearer":
         raise HTTPException(
             status_code=401,
-            detail="A Firebase ID token is required.",
+            detail="An authentication token is required.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+    waykoo_claims = verify_waykoo_guest_token(credentials.credentials)
+    if waykoo_claims is not None:
+        return waykoo_claims
 
     from firebase_admin import auth
 
@@ -87,22 +401,6 @@ async def firebase_user(
     return claims
 
 
-async def mark_firebase_email_verified(uid: str) -> None:
-    """Marque l'e-mail vérifié côté Firebase après acceptation d'invitation."""
-    from firebase_admin import auth
-
-    firebase_app = _firebase_app()
-    await asyncio.to_thread(auth.update_user, uid, email_verified=True, app=firebase_app)
-
-
-@dataclass
-class MembershipInfo:
-    org_id: str
-    role: str
-    group_ids: list[str] = field(default_factory=list)
-    status: str = "active"
-
-
 @dataclass
 class Account:
     uid: str
@@ -110,40 +408,59 @@ class Account:
     email_verified: bool
     platform_admin: bool
     user_doc: dict | None
-    memberships: list[MembershipInfo]
-
-    def membership(self, org_id: str) -> MembershipInfo | None:
-        for m in self.memberships:
-            if m.org_id == org_id:
-                return m
-        return None
+    claim_name: str | None = None
+    claim_vehicle: str | None = None
+    claim_photo_url: str | None = None
+    claim_auth_provider: str | None = None
 
     @property
     def display_name(self) -> str:
         if self.user_doc:
+            explicit = (self.user_doc.get("display_name") or "").strip()
+            if explicit:
+                return explicit
             first = (self.user_doc.get("first_name") or "").strip()
             last = (self.user_doc.get("last_name") or "").strip()
             full = f"{first} {last}".strip()
             if full:
                 return full
+        if self.claim_name and self.claim_name.strip():
+            return self.claim_name.strip()
         return self.email or self.uid
 
+    @property
+    def vehicle_name(self) -> str:
+        if self.user_doc and "vehicle_name" in self.user_doc:
+            return clean_vehicle_name(self.user_doc.get("vehicle_name"))
+        return clean_vehicle_name(self.claim_vehicle)
 
-@dataclass
-class OrgContext:
-    org_id: str
-    role: str
-    account: Account
-    membership: MembershipInfo | None
+    @property
+    def photo_url(self) -> str:
+        if self.user_doc:
+            p = (self.user_doc.get("photo_url") or "").strip()
+            if p:
+                return p
+        return (self.claim_photo_url or "").strip()
+
+    @property
+    def auth_provider(self) -> str:
+        if self.user_doc:
+            ap = (self.user_doc.get("auth_provider") or "").strip()
+            if ap:
+                return ap
+        if self.claim_auth_provider and self.claim_auth_provider.strip():
+            return self.claim_auth_provider.strip()
+        return "waykoo_guest" if self.uid.startswith("guest_") else "google"
 
 
 async def current_account(claims: dict = Depends(firebase_user)) -> Account:
     uid = claims["uid"]
     email = (claims.get("email") or "").strip().lower() or None
-    email_verified = bool(claims.get("email_verified"))
+    email_verified = bool(claims.get("email_verified", True))
     platform_admin = bool(claims.get("platform_admin"))
+    claim_photo = (claims.get("photo_url") or claims.get("picture") or "").strip() or None
 
-    user_doc = await users_col.find_one({"_id": uid})
+    user_doc = await db_mod.users_col.find_one({"_id": uid})
     if user_doc:
         now = datetime.now(UTC)
         last_login = user_doc.get("last_login_at")
@@ -164,20 +481,11 @@ async def current_account(claims: dict = Depends(firebase_user)) -> Account:
         if email_verified and not user_doc.get("email_verified"):
             updates["email_verified"] = True
             user_doc["email_verified"] = True
+        if claim_photo and not user_doc.get("photo_url"):
+            updates["photo_url"] = claim_photo
+            user_doc["photo_url"] = claim_photo
         if updates:
-            await users_col.update_one({"_id": uid}, {"$set": updates})
-
-    cursor = memberships_col.find({"uid": uid, "status": "active"})
-    raw_memberships = await cursor.to_list(length=100)
-    memberships = [
-        MembershipInfo(
-            org_id=m["org_id"],
-            role=m["role"],
-            group_ids=list(m.get("group_ids") or []),
-            status=m.get("status", "active"),
-        )
-        for m in raw_memberships
-    ]
+            await db_mod.users_col.update_one({"_id": uid}, {"$set": updates})
 
     return Account(
         uid=uid,
@@ -185,78 +493,36 @@ async def current_account(claims: dict = Depends(firebase_user)) -> Account:
         email_verified=email_verified,
         platform_admin=platform_admin,
         user_doc=user_doc,
-        memberships=memberships,
+        claim_name=claims.get("name"),
+        claim_vehicle=claims.get("vehicle_name"),
+        claim_photo_url=claim_photo,
+        claim_auth_provider=claims.get("auth_provider"),
     )
-
-
-def require_verified_email(account: Account = Depends(current_account)) -> Account:
-    if not account.email_verified:
-        raise HTTPException(
-            status_code=403,
-            detail="Veuillez vérifier votre adresse e-mail avant de continuer.",
-        )
-    return account
-
-
-def require_org_role(*roles: str):
-    async def dep(
-        org_id: str,
-        account: Account = Depends(require_verified_email),
-    ) -> OrgContext:
-        if account.platform_admin:
-            return OrgContext(
-                org_id=org_id,
-                role="owner",
-                account=account,
-                membership=account.membership(org_id),
-            )
-        m = account.membership(org_id)
-        if not m or m.role not in roles:
-            raise HTTPException(
-                status_code=403,
-                detail="Accès refusé à cette organisation.",
-            )
-        return OrgContext(org_id=org_id, role=m.role, account=account, membership=m)
-
-    return dep
 
 
 def can_join_room(account: Account, room: dict) -> bool:
     if account.platform_admin:
         return True
-    org_id = room.get("org_id")
-    if not org_id:
-        return LEGACY_OPEN_ROOMS
-    m = account.membership(org_id)
-    if not m:
-        return False
-    if m.role in {"owner", "admin"}:
+    if account.uid == room.get("owner_uid"):
         return True
     if account.uid in (room.get("participant_uids") or []):
         return True
-    if account.uid == room.get("owner_uid"):
+    if account.uid in (room.get("history_participant_uids") or []):
         return True
-    if m.role == "coach":
-        group_id = room.get("group_id")
-        if not group_id or group_id in m.group_ids:
-            return True
+    vmap = room.get("vehicle_map")
+    if isinstance(vmap, dict) and account.uid in vmap:
+        return True
+    hist_vmap = room.get("history_vehicle_map")
+    if isinstance(hist_vmap, dict) and account.uid in hist_vmap:
+        return True
     return False
 
 
 def can_control_recording(account: Account, room: dict) -> bool:
     if account.platform_admin:
         return True
-    org_id = room.get("org_id")
-    if not org_id:
-        return LEGACY_OPEN_ROOMS
-    m = account.membership(org_id)
-    if not m:
-        return False
-    if m.role in {"owner", "admin"}:
+    if account.uid == room.get("owner_uid"):
         return True
-    if m.role == "coach":
-        if account.uid == room.get("owner_uid"):
-            return True
-        if account.uid in (room.get("recording_operator_uids") or []):
-            return True
+    if account.uid in (room.get("recording_operator_uids") or []):
+        return True
     return False

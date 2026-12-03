@@ -1,7 +1,7 @@
 # ============================================================
-#  VIDEOLOG — Full Stack (version optimisée prod)
+#  WAYKOO INFRASTRUCTURE — Stack Backend Convoi Mobile (4G/5G + LoRa Mesh)
 #  Configurer .env avec les variables de déploiement
-#  Démarrer : docker compose up -d
+#  Démarrer : docker compose up -d --build
 # ============================================================
 
 x-base: &base
@@ -30,7 +30,7 @@ volumes:
 services:
 
   # ----------------------------------------------------------
-  # 0. CADDY — seul point d'entrée HTTP(S), TLS automatique
+  # 0. CADDY — reverse-proxy TLS automatique en production (profil proxy)
   # ----------------------------------------------------------
   caddy:
     <<: *base
@@ -43,9 +43,7 @@ services:
       - "443:443"
       - "443:443/udp"
     environment:
-      DOMAIN: ${DOMAIN:-videolog.app}
-      DASHBOARD_AUTH_USER: ${DASHBOARD_AUTH_USER:-videolog}
-      DASHBOARD_AUTH_HASH: ${DASHBOARD_AUTH_HASH:-}
+      DOMAIN: ${DOMAIN:-waykoo.app}
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -53,9 +51,7 @@ services:
     networks:
       - videolog
     depends_on:
-      - dashboard
       - dashboard-api
-      - backoffice
       - livekit
       - minio
     deploy:
@@ -64,16 +60,16 @@ services:
           memory: 128m
 
   # ----------------------------------------------------------
-  # 1. LIVEKIT SERVER
+  # 1. LIVEKIT SERVER (Audio/Vidéo WebRTC + DataTracks GPS v4)
   # ----------------------------------------------------------
   livekit:
     <<: *base
     image: livekit/livekit-server:v1.7.2
     container_name: vl-livekit
     ports:
-      - "127.0.0.1:7880:7880"   # signalisation : via Caddy (wss://livekit.DOMAIN)
-      - "7881:7881"             # ICE/TCP fallback (public)
-      - "7882:7882/udp"         # média WebRTC (public)
+      - "${BIND_HOST:-0.0.0.0}:7880:7880"   # signalisation WebSocket
+      - "7881:7881"                         # ICE/TCP fallback
+      - "7882:7882/udp"                     # média WebRTC UDP
     environment:
       LIVEKIT_CONFIG: |
         port: 7880
@@ -92,7 +88,7 @@ services:
         development: false
         room:
           auto_create: true
-          max_participants: 20
+          max_participants: 25
           empty_timeout: 30
         webhook:
           urls:
@@ -116,7 +112,7 @@ services:
           memory: 512m
 
   # ----------------------------------------------------------
-  # 2. REDIS (réseau interne uniquement)
+  # 2. REDIS (Streams télémétrie, alertes & événements de salons)
   # ----------------------------------------------------------
   redis:
     <<: *base
@@ -144,14 +140,12 @@ services:
           memory: 300m
 
   # ----------------------------------------------------------
-  # 3. MONGODB (réseau interne uniquement)
+  # 3. MONGODB (Salons Convoi, Télémétrie GPS/LoRa & Alertes SOS)
   # ----------------------------------------------------------
   mongo:
     <<: *base
     image: mongo:7.0
     container_name: vl-mongo
-    # cache WiredTiger plafonné, sinon Mongo vise ~50% de la RAM de l'hôte
-    # et se fait OOM-kill par la limite de 512m
     command: ["mongod", "--wiredTigerCacheSizeGB", "0.25", "--bind_ip_all"]
     volumes:
       - mongo_data:/data/db
@@ -177,7 +171,7 @@ services:
           memory: 512m
 
   # ----------------------------------------------------------
-  # 4. MINIO
+  # 4. MINIO (Stockage S3 des enregistrements vidéo optionnels)
   # ----------------------------------------------------------
   minio:
     <<: *base
@@ -187,8 +181,8 @@ services:
       dockerfile: Dockerfile
     container_name: vl-minio
     ports:
-      - "127.0.0.1:9000:9000"   # API S3 : Nginx hôte (ou Caddy) en frontal
-      - "127.0.0.1:9001:9001"   # console : accès via tunnel SSH uniquement
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     volumes:
       - minio_data:/data
     environment:
@@ -224,7 +218,7 @@ services:
       - videolog
 
   # ----------------------------------------------------------
-  # 5. LIVEKIT EGRESS
+  # 5. LIVEKIT EGRESS & ROOM WEBHOOK
   # ----------------------------------------------------------
   egress:
     <<: *base
@@ -251,11 +245,11 @@ services:
     networks:
       - videolog
     ipc: host
-    security_opt:               # requis par Chrome headless (remplace la valeur de base)
+    security_opt:
       - seccomp:unconfined
     cap_add:
       - SYS_ADMIN
-    stop_grace_period: 120s     # laisse finir et finaliser les enregistrements en cours
+    stop_grace_period: 120s
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8080/"]
       interval: 30s
@@ -263,36 +257,9 @@ services:
       retries: 10
       start_period: 60s
 
-  egress-ctl:
-    image: ${REGISTRY:-ghcr.io/bouhmid23}/videolog-egress-ctl:${TAG:-latest}
-    build:
-      context: ./egress
-      dockerfile: Dockerfile
-    container_name: vl-egress-ctl
-    profiles:
-      - tools
-    environment:
-      LIVEKIT_URL: http://livekit:7880
-      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?}
-      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?}
-      MINIO_ENDPOINT: http://minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?}
-      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?}
-      MINIO_PUBLIC_URL: ${MINIO_PUBLIC_URL:?}
-      RECORDING_MODE: ${RECORDING_MODE:-manual}
-      RECORDING_MAX_DURATION_SECONDS: ${RECORDING_MAX_DURATION_SECONDS:-180}
-    depends_on:
-      - livekit
-      - egress
-    networks:
-      - videolog
-
-  # ----------------------------------------------------------
-  # 5c. EGRESS WEBHOOK (appelé par LiveKit en interne, pas de port publié)
-  # ----------------------------------------------------------
   egress-webhook:
     <<: *base
-    image: ${REGISTRY:-ghcr.io/bouhmid23}/videolog-egress-webhook:${TAG:-latest}
+    image: ${REGISTRY:-ghcr.io/bouhmid23}/waykoo-egress-webhook:${TAG:-latest}
     build:
       context: ./egress
       dockerfile: Dockerfile.webhook
@@ -332,11 +299,11 @@ services:
           memory: 256m
 
   # ----------------------------------------------------------
-  # 7. TELEMETRY AGENT
+  # 6. WAYKOO TELEMETRY AGENT (Décodage binaire v4 26 octets & Alertes Convoi)
   # ----------------------------------------------------------
   telemetry-agent:
     <<: *base
-    image: ${REGISTRY:-ghcr.io/bouhmid23}/videolog-telemetry-agent:${TAG:-latest}
+    image: ${REGISTRY:-ghcr.io/bouhmid23}/waykoo-telemetry-agent:${TAG:-latest}
     build:
       context: ./telemetry-agent
       dockerfile: Dockerfile
@@ -346,18 +313,14 @@ services:
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?}
       REDIS_URL: redis://redis:6379
-      MONGO_URL: mongodb://${MONGO_APP_USER:?}:${MONGO_APP_PASSWORD:?}@mongo:27017/videolog?authSource=videolog
-      ROOM_NAME: ${VIDEOLOG_ROOM:-poc-room}
-      ROOM_NAMES: ${VIDEOLOG_ROOMS:-poc-room}
-      ALERT_HR_MAX: ${ALERT_HR_MAX:-185}
-      ALERT_HR_REST: ${ALERT_HR_REST:-50}
-      ALERT_SPEED_MAX: ${ALERT_SPEED_MAX:-40}
+      ROOM_NAME: ${WAYKOO_DEFAULT_ROOM:-}
+      ROOM_NAMES: ${WAYKOO_DEFAULT_ROOMS:-}
+      ALERT_CONVOY_SPEED_MAX: ${ALERT_CONVOY_SPEED_MAX:-110}
+      ALERT_BATTERY_MIN_V: ${ALERT_BATTERY_MIN_V:-11.5}
     depends_on:
       livekit:
         condition: service_healthy
       redis:
-        condition: service_healthy
-      mongo:
         condition: service_healthy
     networks:
       - videolog
@@ -367,11 +330,11 @@ services:
           memory: 256m
 
   # ----------------------------------------------------------
-  # 8. MONGO WRITER
+  # 7. WAYKOO MONGO WRITER (Ingestion batch Redis -> MongoDB)
   # ----------------------------------------------------------
   mongo-writer:
     <<: *base
-    image: ${REGISTRY:-ghcr.io/bouhmid23}/videolog-mongo-writer:${TAG:-latest}
+    image: ${REGISTRY:-ghcr.io/bouhmid23}/waykoo-mongo-writer:${TAG:-latest}
     build:
       context: ./mongo-writer
       dockerfile: Dockerfile
@@ -388,51 +351,24 @@ services:
         condition: service_healthy
     networks:
       - videolog
-    stop_grace_period: 20s       # flush du dernier batch avant arrêt
+    stop_grace_period: 20s
     deploy:
       resources:
         limits:
           memory: 256m
 
   # ----------------------------------------------------------
-  # 9. DASHBOARD WEB
-  # ----------------------------------------------------------
-  dashboard:
-    <<: *base
-    profiles: ["legacy"]
-    image: ${REGISTRY:-ghcr.io/bouhmid23}/videolog-dashboard:${TAG:-latest}
-    build:
-      context: ./web-dashboard
-      dockerfile: Dockerfile
-    container_name: vl-dashboard
-    ports:
-      - "127.0.0.1:3000:80"
-    depends_on:
-      - dashboard-api
-    networks:
-      - videolog
-    healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
-      interval: 15s
-      timeout: 3s
-      retries: 3
-    deploy:
-      resources:
-        limits:
-          memory: 64m
-
-  # ----------------------------------------------------------
-  # 10. DASHBOARD API
+  # 8. WAYKOO CONVOY API (Auth rapide, Salons par code unique, Sync GPS/LoRa & SOS)
   # ----------------------------------------------------------
   dashboard-api:
     <<: *base
-    image: ${REGISTRY:-ghcr.io/bouhmid23}/videolog-dashboard-api:${TAG:-latest}
+    image: ${REGISTRY:-ghcr.io/bouhmid23}/waykoo-convoy-api:${TAG:-latest}
     build:
       context: ./mongo-writer
       dockerfile: Dockerfile.api
     container_name: vl-dashboard-api
     ports:
-      - "127.0.0.1:8001:8000"
+      - "${BIND_HOST:-0.0.0.0}:8001:8000"
     environment:
       MONGO_URL: mongodb://${MONGO_APP_USER:?}:${MONGO_APP_PASSWORD:?}@mongo:27017/videolog?authSource=videolog
       REDIS_URL: redis://redis:6379
@@ -448,14 +384,13 @@ services:
       FIREBASE_SERVICE_ACCOUNT_FILE: /run/secrets/firebase/firebase-service-account.json
       RECORDING_MODE: ${RECORDING_MODE:-manual}
       RECORDING_MAX_DURATION_SECONDS: ${RECORDING_MAX_DURATION_SECONDS:-180}
-      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-https://app.videolog.app}
-      LEGACY_OPEN_ROOMS: ${LEGACY_OPEN_ROOMS:-false}
-      SMTP_HOST: ${SMTP_HOST:-}
-      SMTP_PORT: ${SMTP_PORT:-587}
-      SMTP_USER: ${SMTP_USER:-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      SMTP_FROM: ${SMTP_FROM:-Videolog <noreply@videolog.app>}
-      SMTP_USE_TLS: ${SMTP_USE_TLS:-false}
+      ROUTING_PROVIDER: ${ROUTING_PROVIDER:-osrm}
+      ROUTING_OSRM_BASE_URL: ${ROUTING_OSRM_BASE_URL:-https://router.project-osrm.org}
+      ROUTING_ORS_BASE_URL: ${ROUTING_ORS_BASE_URL:-https://api.openrouteservice.org}
+      ROUTING_ORS_API_KEY: ${ROUTING_ORS_API_KEY:-}
+      ROUTING_MAX_SNAP_DISTANCE_M: ${ROUTING_MAX_SNAP_DISTANCE_M:-500}
+      ROUTING_CACHE_TTL_S: ${ROUTING_CACHE_TTL_S:-3600}
+      ROUTING_RATE_LIMIT_PER_MIN: ${ROUTING_RATE_LIMIT_PER_MIN:-30}
     volumes:
       - ${FIREBASE_SECRETS_DIR:-./secrets}:/run/secrets/firebase:ro
     depends_on:
@@ -469,64 +404,3 @@ services:
       resources:
         limits:
           memory: 384m
-
-  # ----------------------------------------------------------
-  # 10b. WORKER ARQ (tâches asynchrones)
-  # ----------------------------------------------------------
-  worker:
-    <<: *base
-    image: ${REGISTRY:-ghcr.io/bouhmid23}/videolog-dashboard-api:${TAG:-latest}
-    build:
-      context: ./mongo-writer
-      dockerfile: Dockerfile.api
-    container_name: vl-worker
-    command: ["arq", "worker.main.WorkerSettings"]
-    environment:
-      MONGO_URL: mongodb://${MONGO_APP_USER:?}:${MONGO_APP_PASSWORD:?}@mongo:27017/videolog?authSource=videolog
-      REDIS_URL: redis://redis:6379
-      MINIO_ENDPOINT: http://minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?}
-      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?}
-      MINIO_PUBLIC_URL: ${MINIO_PUBLIC_URL:?}
-    depends_on:
-      mongo:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    networks:
-      - videolog
-    deploy:
-      resources:
-        limits:
-          memory: 256m
-
-  # ----------------------------------------------------------
-  # 11. BACK-OFFICE CLUBS & COACHS (app.DOMAIN)
-  # ----------------------------------------------------------
-  backoffice:
-    <<: *base
-    image: ${REGISTRY:-ghcr.io/bouhmid23}/videolog-backoffice:${TAG:-latest}
-    build:
-      context: ./backoffice
-      dockerfile: Dockerfile
-      args:
-        VITE_FIREBASE_API_KEY: ${VITE_FIREBASE_API_KEY:-}
-        VITE_FIREBASE_AUTH_DOMAIN: ${VITE_FIREBASE_AUTH_DOMAIN:-}
-        VITE_FIREBASE_PROJECT_ID: ${VITE_FIREBASE_PROJECT_ID:-}
-        VITE_FIREBASE_APP_ID: ${VITE_FIREBASE_APP_ID:-}
-    container_name: vl-backoffice
-    ports:
-      - "127.0.0.1:3001:80"
-    depends_on:
-      - dashboard-api
-    networks:
-      - videolog
-    healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
-      interval: 15s
-      timeout: 3s
-      retries: 3
-    deploy:
-      resources:
-        limits:
-          memory: 64m

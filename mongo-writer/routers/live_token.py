@@ -1,4 +1,4 @@
-"""Route /token : génération de JWT LiveKit pour les participants autorisés."""
+"""Route /token : génération de JWT LiveKit pour les participants d'un convoi Waykoo."""
 from datetime import UTC, datetime, timedelta
 import json
 import logging
@@ -11,7 +11,7 @@ import db as db_mod
 from routers.live_rooms import _parse_utc_dt, is_room_joinable
 
 log = logging.getLogger(__name__)
-router = APIRouter(tags=["livekit-token"])
+router = APIRouter(tags=["waykoo-livekit-token"])
 
 
 @router.post("/token")
@@ -24,16 +24,16 @@ async def generate_token(body: dict, account: Account = Depends(current_account)
     room = room.strip()
     room_doc = await db_mod.rooms.find_one({"room_name": room}, {"_id": 0})
     if not room_doc or room_doc.get("finished"):
-        raise HTTPException(status_code=404, detail="Session not found.")
+        raise HTTPException(status_code=404, detail="Convoy room not found.")
 
     joinable, reason = is_room_joinable(room_doc)
     if not joinable:
-        raise HTTPException(status_code=410, detail=reason or "Session expirée.")
+        raise HTTPException(status_code=410, detail=reason or "Salon expiré.")
 
     if not can_join_room(account, room_doc):
         raise HTTPException(
             status_code=403,
-            detail="Vous n'êtes pas autorisé à rejoindre cette session.",
+            detail="Vous n'êtes pas autorisé à rejoindre ce salon.",
         )
 
     now = datetime.now(UTC)
@@ -41,16 +41,14 @@ async def generate_token(body: dict, account: Account = Depends(current_account)
     if end_dt and end_dt > now:
         ttl_s = max(600, int((end_dt - now).total_seconds()) + 1800)
     else:
-        ttl_s = max(600, int(room_doc.get("duration_s") or 3600))
+        ttl_s = max(600, int(room_doc.get("duration_s") or 8 * 3600))
 
     uid = account.uid
-    org_id = room_doc.get("org_id")
-    membership = account.membership(org_id) if org_id else None
-    lk_role = (
-        membership.role
-        if membership
-        else ("platform_admin" if account.platform_admin else "guest")
-    )
+    is_leader = uid == room_doc.get("owner_uid")
+    lk_role = "leader" if is_leader else "member"
+    v_map = room_doc.get("vehicle_map") if isinstance(room_doc.get("vehicle_map"), dict) else {}
+    v_entry = v_map.get(uid) if isinstance(v_map.get(uid), dict) else {}
+    vehicle_name = v_entry.get("vehicle_name") or account.vehicle_name
 
     identity = f"{uid}:web" if body.get("client") == "web" else uid
     try:
@@ -58,7 +56,16 @@ async def generate_token(body: dict, account: Account = Depends(current_account)
             lkapi.AccessToken(LK_KEY, LK_SECRET)
             .with_identity(identity)
             .with_name(account.display_name)
-            .with_metadata(json.dumps({"role": lk_role, "org_id": org_id}))
+            .with_metadata(
+                json.dumps(
+                    {
+                        "role": lk_role,
+                        "mode": "convoy",
+                        "vehicle_name": vehicle_name,
+                        "access_code": room_doc.get("access_code") or "",
+                    }
+                )
+            )
             .with_ttl(timedelta(seconds=ttl_s))
             .with_grants(
                 lkapi.VideoGrants(
@@ -72,7 +79,7 @@ async def generate_token(body: dict, account: Account = Depends(current_account)
         )
         return {"token": token, "room": room, "identity": identity, "url": LK_PUB_URL}
     except Exception as error:
-        log.exception("Failed to issue LiveKit token for Firebase user %s", uid)
+        log.exception("Failed to issue LiveKit token for Waykoo user %s", uid)
         raise HTTPException(
             status_code=502, detail="Unable to issue a LiveKit token."
         ) from error
