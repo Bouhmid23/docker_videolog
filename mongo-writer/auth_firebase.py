@@ -243,6 +243,19 @@ def can_join_room(account: Account, room: dict) -> bool:
     return False
 
 
+def identity_uid(identity: str) -> str:
+    """Uid Firebase d'une identité LiveKit (`uid` ou `uid:web`)."""
+    return str(identity or "").split(":", 1)[0].strip()
+
+
+def can_record_participant(account: Account, room: dict, identity: str, *, starting: bool = False) -> bool:
+    """Démarrer : seulement soi-même (consentement). Arrêter : soi-même ou le staff de la room."""
+    own = can_join_room(account, room) and identity_uid(identity) == account.uid
+    if starting:
+        return own
+    return own or can_control_recording(account, room)
+
+
 def can_control_recording(account: Account, room: dict) -> bool:
     if account.platform_admin:
         return True

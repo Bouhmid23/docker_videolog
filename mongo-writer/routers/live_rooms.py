@@ -199,7 +199,7 @@ async def list_mobile_rooms(
         "duration_s": 1,
         "created_at": 1,
         "updated_at": 1,
-        "mobile_recording.status": 1,
+        "recording_locks": 1,
     }
     room_docs = (
         await db_mod.rooms.find(query, projection)
@@ -225,9 +225,7 @@ async def list_mobile_rooms(
                 "org_id": room.get("org_id"),
                 "count": room.get("count", 0),
                 "recording": room.get("recording", False),
-                "recording_status": (room.get("mobile_recording") or {}).get(
-                    "status", "not_started"
-                ),
+                "recording_status": "recording" if room.get("recording_locks") else "not_started",
                 "created_at": room.get("created_at"),
                 "updated_at": room.get("updated_at"),
                 "can_control_recording": can_control_recording(account, room),

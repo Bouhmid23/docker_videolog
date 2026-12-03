@@ -2124,3 +2124,9 @@
   font-size: 12px;
   font-weight: 600;
 }
+
+.tile-rec { display: flex; align-items: center; gap: 8px; justify-content: flex-end; padding: 4px 8px; }
+.tile-rec-dot { color: #ff4d4f; font-weight: 700; font-size: 12px; animation: tile-rec-blink 1.2s ease-in-out infinite; }
+@keyframes tile-rec-blink { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .tile-rec-dot { animation: none; } }
+.tile-rec-note { font-size: 12px; opacity: 0.8; }

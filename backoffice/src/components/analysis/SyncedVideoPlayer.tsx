@@ -51,7 +51,7 @@ export function SyncedVideoPlayer({
               <Paper p="xs" withBorder style={{ borderBottom: "1px solid #21262d" }}>
                 <Group justify="space-between">
                   <Text size="xs" fw={500}>
-                    Enregistrements ({recordings.length})
+                    Vidéos par personne ({recordings.length})
                   </Text>
                   <Select
                     size="xs"
@@ -59,7 +59,7 @@ export function SyncedVideoPlayer({
                     onChange={(val) => onSelectRecording(Number(val ?? 0))}
                     data={recordings.map((r, i) => ({
                       value: String(i),
-                      label: `Enregistrement ${i + 1}${
+                      label: `${r.participant_name || `Enregistrement ${i + 1}`}${
                         r.duration_s ? ` (${Math.round(r.duration_s)}s)` : ""
                       }`,
                     }))}

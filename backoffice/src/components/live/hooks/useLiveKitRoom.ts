@@ -284,6 +284,8 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
   const [connected, setConnected] = useState(false);
   const [joining, setJoining] = useState(false);
   const [activeRoomName, setActiveRoomName] = useState("");
+  const activeRoomNameRef = useRef("");
+  activeRoomNameRef.current = activeRoomName;
   const [status, setStatusState] = useState<{ text: string; kind: "" | "ok" | "err" }>({
     text: "",
     kind: "",
@@ -305,8 +307,43 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
   const [globalModels, setGlobalModels] = useState<AvatarModelInfo[]>([]);
   const [globalModelCurrent, setGlobalModelCurrent] = useState("");
   const [dataLog, setDataLog] = useState<DataLogState>({ lines: [], totalCount: 0 });
-  const [isRecording, setIsRecording] = useState(false);
-  const [recordingBusy, setRecordingBusy] = useState(false);
+  const [recordingMap, setRecordingMap] = useState<Record<string, boolean>>({});
+  const [recordingBusyMap, setRecordingBusyMap] = useState<Record<string, boolean>>({});
+  const [recordingRequestMap, setRecordingRequestMap] = useState<
+    Record<string, "pending" | "declined" | "timeout">
+  >({});
+  const requestTimersRef = useRef<Record<string, number>>({});
+  const isRecording = Object.values(recordingMap).some(Boolean);
+
+  const refreshRecordings = useCallback(async (roomName: string) => {
+    const user = auth.currentUser;
+    if (!user || !roomName) return;
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch(
+        `/api/mobile/rooms/${encodeURIComponent(roomName)}/recordings`,
+        { headers: { Authorization: `Bearer ${idToken}` } }
+      );
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        recordings?: { participant_identity?: string; status?: string }[];
+      };
+      const next: Record<string, boolean> = {};
+      for (const r of data.recordings || []) {
+        if (
+          r.participant_identity &&
+          ["recording", "starting", "EGRESS_STARTING", "EGRESS_ACTIVE"].includes(
+            r.status || ""
+          )
+        ) {
+          next[r.participant_identity] = true;
+        }
+      }
+      setRecordingMap(next);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const setStatus = useCallback((text: string, kind: "" | "ok" | "err" = "") => {
     setStatusState({ text, kind });
@@ -686,6 +723,30 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
       _kind?: unknown,
       topic?: string
     ) => {
+      if (topic === "recording_response") {
+        const who = participant?.identity;
+        if (who) {
+          try {
+            const msg = JSON.parse(
+              new TextDecoder().decode(asBytes(payload) ?? new Uint8Array())
+            ) as { accepted?: boolean };
+            if (msg.accepted) {
+              window.clearTimeout(requestTimersRef.current[who]);
+              setRecordingRequestMap((m) =>
+                Object.fromEntries(Object.entries(m).filter(([k]) => k !== who))
+              );
+              void refreshRecordings(activeRoomNameRef.current);
+            } else {
+              window.clearTimeout(requestTimersRef.current[who]);
+              setRecordingRequestMap((m) => ({ ...m, [who]: "declined" }));
+            }
+          } catch {
+            // message illisible
+          }
+        }
+        return;
+      }
+
       if (topic === "workout_step") {
         const bytes = asBytes(payload);
         if (bytes) onWorkoutStepRef.current?.(bytes);
@@ -782,7 +843,7 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
         console.warn("Télémétrie illisible:", e);
       }
     },
-    [gravityAlign, handlePosture, logData, syncSoloEmitters]
+    [gravityAlign, handlePosture, logData, refreshRecordings, syncSoloEmitters]
   );
 
   const openVideoCard = useCallback(
@@ -887,7 +948,9 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
     setCamEnabled(false);
     setMicEnabled(false);
     setCanPlaybackAudio(true);
-    setIsRecording(false);
+    setRecordingMap({});
+    setRecordingBusyMap({});
+    setRecordingRequestMap({});
     setConnected(false);
     setActiveRoomName("");
     roomRef.current = null;
@@ -1095,23 +1158,7 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
         renderParticipantsList();
         if (!statusErr) setStatus("Connecté.", "ok");
 
-        // État initial de l'enregistrement Egress
-        try {
-          const recRes = await fetch(
-            `/api/mobile/rooms/${encodeURIComponent(roomName)}/recording`,
-            { headers: { Authorization: `Bearer ${idToken}` } }
-          );
-          if (recRes.ok) {
-            const recData = (await recRes.json()) as { status?: string };
-            setIsRecording(
-              ["recording", "starting", "EGRESS_STARTING", "EGRESS_ACTIVE"].includes(
-                recData.status || ""
-              )
-            );
-          }
-        } catch {
-          // ignore
-        }
+        void refreshRecordings(roomName);
       } catch (err) {
         if (roomRef.current) {
           try {
@@ -1127,6 +1174,7 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
       }
     },
     [
+      refreshRecordings,
       cleanupRoomState,
       closeVideoCard,
       handleDataReceived,
@@ -1195,35 +1243,71 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
     setStatus("Son activé.", "ok");
   }, [setStatus]);
 
-  const toggleRecording = useCallback(async () => {
-    if (!activeRoomName || recordingBusy) return;
-    const user = auth.currentUser;
-    if (!user) return;
-    setRecordingBusy(true);
-    try {
-      const idToken = await user.getIdToken();
-      const action = isRecording ? "stop" : "start?layout=grid";
-      const res = await fetch(
-        `/api/mobile/rooms/${encodeURIComponent(activeRoomName)}/recording/${action}`,
-        { method: "POST", headers: { Authorization: `Bearer ${idToken}` } }
-      );
-      const data = (await res.json().catch(() => ({}))) as { detail?: string };
-      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
-      const next = !isRecording;
-      setIsRecording(next);
-      setStatus(
-        next ? "Enregistrement démarré." : "Enregistrement arrêté.",
-        "ok"
-      );
-    } catch (e) {
-      setStatus(
-        "Enregistrement : " + (e instanceof Error ? e.message : String(e)),
-        "err"
-      );
-    } finally {
-      setRecordingBusy(false);
-    }
-  }, [activeRoomName, isRecording, recordingBusy, setStatus]);
+  useEffect(() => {
+    if (!connected || !activeRoomName) return;
+    const t = window.setInterval(() => void refreshRecordings(activeRoomName), 5000);
+    return () => window.clearInterval(t);
+  }, [connected, activeRoomName, refreshRecordings]);
+
+  // Le coach ne démarre jamais une vidéo : il envoie une demande au mobile du sportif,
+  // qui l'accepte (et lance lui-même l'enregistrement) ou la refuse.
+  const requestRecording = useCallback(
+    (identity: string) => {
+      const room = roomRef.current;
+      if (!room || !identity) return;
+      const msg = {
+        v: 1,
+        type: "recording_request",
+        id: `${Date.now().toString(36)}`,
+        ts: Date.now(),
+      };
+      room.localParticipant
+        .publishData(new TextEncoder().encode(JSON.stringify(msg)), {
+          reliable: true,
+          topic: "recording_request",
+          destinationIdentities: [identity],
+        })
+        .catch((err) => console.warn("[rec] demande impossible :", err));
+      setRecordingRequestMap((m) => ({ ...m, [identity]: "pending" }));
+      window.clearTimeout(requestTimersRef.current[identity]);
+      requestTimersRef.current[identity] = window.setTimeout(() => {
+        setRecordingRequestMap((m) =>
+          m[identity] === "pending" ? { ...m, [identity]: "timeout" } : m
+        );
+      }, 60000);
+    },
+    []
+  );
+
+  const stopRecording = useCallback(
+    async (identity: string) => {
+      if (!activeRoomName || !identity || recordingBusyMap[identity]) return;
+      const user = auth.currentUser;
+      if (!user) return;
+      setRecordingBusyMap((m) => ({ ...m, [identity]: true }));
+      try {
+        const idToken = await user.getIdToken();
+        const res = await fetch(
+          `/api/mobile/rooms/${encodeURIComponent(
+            activeRoomName
+          )}/recording/stop?participant=${encodeURIComponent(identity)}`,
+          { method: "POST", headers: { Authorization: `Bearer ${idToken}` } }
+        );
+        const data = (await res.json().catch(() => ({}))) as { detail?: string };
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        setRecordingMap((m) => ({ ...m, [identity]: false }));
+        setStatus("Enregistrement arrêté.", "ok");
+      } catch (e) {
+        setStatus(
+          "Enregistrement : " + (e instanceof Error ? e.message : String(e)),
+          "err"
+        );
+      } finally {
+        setRecordingBusyMap((m) => ({ ...m, [identity]: false }));
+      }
+    },
+    [activeRoomName, recordingBusyMap, setStatus]
+  );
 
   const selectGlobalModel = useCallback((modelKey: string) => {
     setGlobalModelCurrent(modelKey);
@@ -1646,13 +1730,16 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
     globalModelCurrent,
     dataLog,
     isRecording,
-    recordingBusy,
+    recordingMap,
+    recordingBusyMap,
+    recordingRequestMap,
     joinRoom,
     leaveRoom,
     toggleMic,
     toggleCam,
     startSound,
-    toggleRecording,
+    requestRecording,
+    stopRecording,
     selectGlobalModel,
     clearDataLog,
     logData,

@@ -6,7 +6,6 @@ import { PostureReplayControls } from "./PostureReplayControls";
 interface RoomTopbarProps {
   connected: boolean;
   endedMode?: boolean;
-  canRecord?: boolean;
   debugMode?: boolean;
   nameMap?: Record<string, string>;
   globalModels: AvatarModelInfo[];
@@ -19,12 +18,9 @@ interface RoomTopbarProps {
   unbandedPostures: Array<[string, PostureDisplay]>;
   micEnabled: boolean;
   camEnabled: boolean;
-  isRecording: boolean;
-  recordingBusy: boolean;
   onToggleMic: () => void;
   onToggleCam: () => void;
   onStartSound: () => void;
-  onToggleRecording: () => void;
   onLeave: () => void;
   replayInterceptorRef: React.MutableRefObject<
     ((payload: Uint8Array | ArrayBuffer, participant?: Participant) => boolean) | null
@@ -36,7 +32,6 @@ interface RoomTopbarProps {
 export function RoomTopbar({
   connected,
   endedMode = false,
-  canRecord = true,
   debugMode = false,
   nameMap,
   globalModels,
@@ -49,12 +44,9 @@ export function RoomTopbar({
   unbandedPostures,
   micEnabled,
   camEnabled,
-  isRecording,
-  recordingBusy,
   onToggleMic,
   onToggleCam,
   onStartSound,
-  onToggleRecording,
   onLeave,
   replayInterceptorRef,
   getVideoIdentities,
@@ -174,18 +166,6 @@ export function RoomTopbar({
         >
           Activer le son
         </button>
-
-        {canRecord && (
-          <button
-            id="recBtn"
-            className="secondary"
-            type="button"
-            disabled={recordingBusy}
-            onClick={onToggleRecording}
-          >
-            {isRecording ? "Arrêter l'enregistrement" : "Enregistrer"}
-          </button>
-        )}
 
         <button
           id="leave"

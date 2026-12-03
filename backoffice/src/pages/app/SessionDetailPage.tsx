@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ActionIcon,
   Alert,
@@ -348,6 +348,14 @@ export function SessionDetailPage() {
       })),
     ];
   }, [session]);
+
+  // La vidéo choisie fixe la personne : télémétrie, alertes et pose suivent.
+  useEffect(() => {
+    const uid = activeRecording?.participant_uid;
+    if (!uid) return;
+    const match = participantOptions.find((o) => o.value && o.value.split(":")[0] === uid);
+    if (match) setSelectedParticipant(match.value);
+  }, [activeRecording?.participant_uid, participantOptions]);
 
   const postureParticipant = selectedParticipant || participantOptions[1]?.value || null;
   const videoStartMs = useMemo(() => {

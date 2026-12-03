@@ -299,7 +299,6 @@ export function LiveRoomPage() {
       <RoomTopbar
         connected={roomCtrl.connected}
         endedMode={screenMode === "ended"}
-        canRecord={isCoach}
         debugMode={debugMode}
         nameMap={displayNameMap}
         globalModels={roomCtrl.globalModels}
@@ -319,12 +318,9 @@ export function LiveRoomPage() {
         unbandedPostures={unbandedPostures}
         micEnabled={roomCtrl.micEnabled}
         camEnabled={roomCtrl.camEnabled}
-        isRecording={roomCtrl.isRecording}
-        recordingBusy={roomCtrl.recordingBusy}
         onToggleMic={roomCtrl.toggleMic}
         onToggleCam={roomCtrl.toggleCam}
         onStartSound={roomCtrl.startSound}
-        onToggleRecording={roomCtrl.toggleRecording}
         onLeave={() => void handleLeaveRoom()}
         replayInterceptorRef={roomCtrl.replayInterceptorRef}
         getVideoIdentities={getVideoIdentities}
@@ -395,6 +391,12 @@ export function LiveRoomPage() {
                   displayNameMap
                 )}
                 canAnnotate={isCoach}
+                canRecord={isCoach}
+                recording={Boolean(roomCtrl.recordingMap[card.identity])}
+                recordingBusy={Boolean(roomCtrl.recordingBusyMap[card.identity])}
+                requestState={roomCtrl.recordingRequestMap[card.identity]}
+                onRequestRecording={roomCtrl.requestRecording}
+                onStopRecording={(id) => void roomCtrl.stopRecording(id)}
                 track={card.track}
                 trackSid={card.trackSid}
                 role={roomCtrl.roleMap[card.identity]}

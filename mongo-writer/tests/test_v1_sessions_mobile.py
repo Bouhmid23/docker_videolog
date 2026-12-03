@@ -66,8 +66,8 @@ async def test_session_creation_and_mobile_isolation(client, mock_claims):
     assert tok.status_code == 200
     assert tok.json()["room"] == room_name
 
-    # L'athlète ne peut pas démarrer l'enregistrement
-    rec_start = await client.post(f"/mobile/rooms/{room_name}/recording/start")
+    # L'athlète ne peut pas enregistrer quelqu'un d'autre (le coach)
+    rec_start = await client.post(f"/mobile/rooms/{room_name}/recording/start?participant=coach-1")
     assert rec_start.status_code == 403
 
     # L'outsider ne voit rien et reçoit 403 sur /token
@@ -172,12 +172,18 @@ async def test_livekit_webhook_egress_ended_parses_protobuf_string_size(
         lambda self, body, auth: None,
     )
 
+    from routers.recordings import _lock_key
+
+    lock = _lock_key("ath-1")
     await db_mod.rooms.insert_one(
         {
             "room_name": "room-egress-str",
             "org_id": "org-1",
-            "mobile_recording": {"egress_id": "EG_STR_1", "status": "recording"},
+            lock.split(".")[0]: {lock.split(".")[1]: {"egress_id": "EG_STR_1"}},
         }
+    )
+    await db_mod.recs.insert_one(
+        {"egress_id": "EG_STR_1", "room_name": "room-egress-str", "participant_identity": "ath-1"}
     )
 
     payload = {
@@ -212,7 +218,7 @@ async def test_livekit_webhook_egress_ended_parses_protobuf_string_size(
     assert rec["files"][0]["size_mb"] == 5.0
 
     room = await db_mod.rooms.find_one({"room_name": "room-egress-str"})
-    assert room["mobile_recording"]["status"] == "completed"
+    assert "recording_locks" not in room or not room["recording_locks"]  # verrou libéré
 
 
 

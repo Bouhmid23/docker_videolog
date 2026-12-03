@@ -41,6 +41,12 @@ interface ParticipantVideoCardProps {
   >;
   onSentMarker: (bytes: Uint8Array, text: string, topic?: string) => void;
   onWebPoseWorld: (id: string, r: WebPoseResult) => void;
+  canRecord?: boolean;
+  recording?: boolean;
+  recordingBusy?: boolean;
+  requestState?: "pending" | "declined" | "timeout";
+  onRequestRecording?: (identity: string) => void;
+  onStopRecording?: (identity: string) => void;
 }
 
 export function ParticipantVideoCard({
@@ -64,6 +70,12 @@ export function ParticipantVideoCard({
   statusListenersRef,
   onSentMarker,
   onWebPoseWorld,
+  canRecord = false,
+  recording = false,
+  recordingBusy = false,
+  requestState,
+  onRequestRecording,
+  onStopRecording,
 }: ParticipantVideoCardProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -162,6 +174,40 @@ export function ParticipantVideoCard({
         netListenersRef={netListenersRef}
         statusListenersRef={statusListenersRef}
       />
+
+      {canRecord && onRequestRecording && onStopRecording && (
+        <div className="tile-rec">
+          {recording && <span className="tile-rec-dot">● REC</span>}
+          {!recording && requestState === "pending" && (
+            <span className="tile-rec-note">En attente de la réponse du sportif…</span>
+          )}
+          {!recording && requestState === "declined" && (
+            <span className="tile-rec-note">Le sportif a refusé.</span>
+          )}
+          {!recording && requestState === "timeout" && (
+            <span className="tile-rec-note">Pas de réponse.</span>
+          )}
+          {recording ? (
+            <button
+              type="button"
+              className="secondary"
+              disabled={recordingBusy}
+              onClick={() => onStopRecording(identity)}
+            >
+              Arrêter l'enregistrement
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="secondary"
+              disabled={requestState === "pending"}
+              onClick={() => onRequestRecording(identity)}
+            >
+              Demander l'enregistrement
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="vwrap">
         <div ref={stageRef} className="video-stage">

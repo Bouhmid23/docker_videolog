@@ -293,8 +293,12 @@ async def get_session_detail(
     if not rec_docs and session.get("recordings"):
         rec_docs = session.get("recordings") or []
 
+    names_by_uid = {p["identity"]: p.get("display_name") for p in participants}
     recordings = []
     for r in rec_docs:
+        rec_uid = r.get("participant_uid")
+        if ctx.role == "athlete" and rec_uid != ctx.account.uid:
+            continue
         rec_status = r.get("status", "EGRESS_COMPLETE")
         if rec_status in {"failed", "EGRESS_FAILED", "EGRESS_ABORTED"}:
             continue
@@ -339,11 +343,16 @@ async def get_session_detail(
             "mp4_url": signed_url,
             "duration_s": float(duration_s) if duration_s is not None else 0.0,
             "video_started_at": video_started_at,
+            "participant_uid": rec_uid,
+            "participant_identity": r.get("participant_identity"),
+            "participant_name": names_by_uid.get(rec_uid) if rec_uid else None,
         })
 
-    recording_status = (session.get("mobile_recording") or {}).get("status", "not_started")
-    if session.get("recording"):
-        recording_status = "recording"
+    recording_status = (
+        "recording"
+        if session.get("recording") or session.get("recording_locks")
+        else "not_started"
+    )
 
     joinable, joinable_reason = is_room_joinable(session)
     return {

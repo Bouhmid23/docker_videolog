@@ -1,14 +1,20 @@
 """Routes d'enregistrement Egress (mobile, opérateur et webhook LiveKit)."""
 import asyncio
 from datetime import UTC, datetime, timedelta
+import hashlib
 import json
 import logging
-from typing import Literal
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from auth_firebase import Account, current_account
+from auth_firebase import (
+    Account,
+    can_control_recording,
+    can_record_participant,
+    current_account,
+    identity_uid,
+)
 from core_config import (
     LK_KEY,
     LK_SECRET,
@@ -31,100 +37,95 @@ log = logging.getLogger(__name__)
 router = APIRouter(tags=["recordings"])
 
 
+ACTIVE_STATUSES = ["starting", "recording", "EGRESS_STARTING", "EGRESS_ACTIVE", "EGRESS_ENDING"]
+TERMINAL_STATUSES = ["completed", "failed", "stopped", "EGRESS_COMPLETE", "EGRESS_FAILED", "EGRESS_ABORTED"]
+
+
+def _lock_key(identity: str) -> str:
+    """Nom de champ MongoDB sûr pour verrouiller l'enregistrement d'un participant."""
+    return "recording_locks." + hashlib.sha1(identity.encode("utf-8")).hexdigest()[:16]
+
+
+async def _authorize_participant_recording(
+    room_name: str, account: Account, identity: str, *, starting: bool = False
+) -> dict:
+    room = await get_authorized_room(room_name, account, require_control=False)
+    if not can_record_participant(account, room, identity, starting=starting):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Seule la personne filmée peut démarrer son enregistrement."
+                if starting
+                else "Vous ne pouvez pas arrêter cet enregistrement."
+            ),
+        )
+    allowed = set(room.get("participant_uids") or []) | {room.get("owner_uid")}
+    if identity_uid(identity) not in allowed:
+        raise HTTPException(status_code=422, detail="Ce participant ne fait pas partie de la session.")
+    return room
+
+
 @router.post("/mobile/rooms/{room_name}/recording/start")
 async def mobile_start_recording(
     room_name: str,
-    layout: Literal["grid", "speaker", "single-speaker"] = "grid",
+    participant: str,
     account: Account = Depends(current_account),
 ):
+    """Démarre l'enregistrement de la caméra et du micro d'un participant (identité LiveKit)."""
     from livekit import api as lkapi
     from livekit.protocol import egress as proto_egress
 
     require_manual_recording_mode()
-    room = await get_authorized_room(room_name, account, require_control=True)
+    identity = participant.strip()
+    if not identity:
+        raise HTTPException(status_code=422, detail="Le participant à enregistrer est requis.")
+    room = await _authorize_participant_recording(room_name, account, identity, starting=True)
     max_duration_s = await get_max_recording_seconds(room)
-
-    active = await db_mod.recs.find_one(
-        {
-            "room_name": room_name,
-            "status": {
-                "$in": [
-                    "recording",
-                    "EGRESS_STARTING",
-                    "EGRESS_ACTIVE",
-                    "EGRESS_ENDING",
-                ]
-            },
-        },
-        {"_id": 0, "egress_id": 1},
-    )
-    if active:
-        raise HTTPException(
-            status_code=409,
-            detail="An Egress recording is already active for this session.",
-        )
 
     request_id = uuid.uuid4().hex
     requested_at = datetime.now(UTC)
+    lock = _lock_key(identity)
     reservation = await db_mod.rooms.update_one(
         {
             "room_name": room_name,
             "finished": {"$ne": True},
             "$or": [
-                {
-                    "mobile_recording.status": {
-                        "$in": [
-                            "completed",
-                            "failed",
-                            "stopped",
-                            "EGRESS_COMPLETE",
-                            "EGRESS_FAILED",
-                            "EGRESS_ABORTED",
-                        ]
-                    }
-                },
-                {"mobile_recording": {"$exists": False}},
+                {lock: {"$exists": False}},
+                {f"{lock}.requested_at": {"$lt": requested_at - timedelta(seconds=max_duration_s + 600)}},
             ],
         },
-        {
-            "$set": {
-                "mobile_recording": {
-                    "request_id": request_id,
-                    "status": "starting",
-                    "requested_by": account.uid,
-                    "requested_at": requested_at,
-                }
-            }
-        },
+        {"$set": {lock: {"request_id": request_id, "requested_at": requested_at}}},
     )
     if reservation.modified_count != 1:
         raise HTTPException(
             status_code=409,
-            detail="A recording start or stop is already in progress.",
+            detail="Un enregistrement est déjà en cours pour ce participant.",
         )
 
     timestamp = requested_at.strftime("%Y%m%d_%H%M%S")
+    safe_identity = hashlib.sha1(identity.encode("utf-8")).hexdigest()[:10]
     lk = None
     egress_id = None
     try:
         lk = lkapi.LiveKitAPI(LK_URL, LK_KEY, LK_SECRET)
-        req = proto_egress.RoomCompositeEgressRequest(
+        req = proto_egress.ParticipantEgressRequest(
             room_name=room_name,
-            layout=layout,
-            audio_only=False,
-            video_only=False,
-            file=proto_egress.EncodedFileOutput(
-                file_type=1,
-                filepath=f"{room_name}/{timestamp}/recording",
-                s3=proto_egress.S3Upload(
-                    access_key=MINIO_AK,
-                    secret=MINIO_SK,
-                    bucket=REC_BUCKET,
-                    endpoint=MINIO_EP,
-                    region="us-east-1",
-                    force_path_style=True,
-                ),
-            ),
+            identity=identity,
+            screen_share=False,
+            file_outputs=[
+                proto_egress.EncodedFileOutput(
+                    file_type=1,
+                    filepath=f"{room_name}/{safe_identity}/{timestamp}/recording",
+                    s3=proto_egress.S3Upload(
+                        access_key=MINIO_AK,
+                        secret=MINIO_SK,
+                        bucket=REC_BUCKET,
+                        endpoint=MINIO_EP,
+                        region="us-east-1",
+                        force_path_style=True,
+                    ),
+                )
+            ],
             advanced=proto_egress.EncodingOptions(
                 width=1280,
                 height=720,
@@ -138,50 +139,34 @@ async def mobile_start_recording(
                 key_frame_interval=4,
             ),
         )
-        info = await lk.egress.start_room_composite_egress(req)
+        info = await lk.egress.start_participant_egress(req)
         egress_id = info.egress_id
         status = egress_status(info.status)
-        actual_started_at = datetime.now(UTC)
-        stop_deadline_at = actual_started_at + timedelta(seconds=max_duration_s)
+        stop_deadline_at = datetime.now(UTC) + timedelta(seconds=max_duration_s)
         await db_mod.recs.update_one(
             {"egress_id": info.egress_id},
             {
                 "$set": {
                     "room_name": room_name,
+                    "participant_identity": identity,
+                    "participant_uid": identity_uid(identity),
                     "requested_by": account.uid,
-                    "source": "mobile",
+                    "source": "participant",
                     "requested_at": requested_at.isoformat(),
                     "stop_deadline_at": stop_deadline_at,
                     "max_duration_seconds": max_duration_s,
                 },
-                "$setOnInsert": {
-                    "egress_id": info.egress_id,
-                    "status": status,
-                    "files": [],
-                },
+                "$setOnInsert": {"egress_id": info.egress_id, "status": status, "files": []},
             },
             upsert=True,
         )
         await db_mod.rooms.update_one(
-            {"room_name": room_name, "mobile_recording.request_id": request_id},
-            {
-                "$set": {
-                    "mobile_recording.egress_id": info.egress_id,
-                    "mobile_recording.status": status,
-                    "mobile_recording.stop_deadline_at": stop_deadline_at,
-                }
-            },
+            {"room_name": room_name, f"{lock}.request_id": request_id},
+            {"$set": {f"{lock}.egress_id": info.egress_id}},
         )
-        latest = await db_mod.recs.find_one(
-            {"egress_id": info.egress_id}, {"_id": 0, "status": 1}
-        )
-        if latest and latest.get("status"):
-            await db_mod.rooms.update_one(
-                {"room_name": room_name, "mobile_recording.request_id": request_id},
-                {"$set": {"mobile_recording.status": latest["status"]}},
-            )
         return {
             "room_name": room_name,
+            "participant": identity,
             "egress_id": info.egress_id,
             "status": status,
             "max_duration_seconds": max_duration_s,
@@ -190,23 +175,19 @@ async def mobile_start_recording(
     except Exception as error:
         if egress_id and lk:
             try:
-                await lk.egress.stop_egress(
-                    proto_egress.StopEgressRequest(egress_id=egress_id)
-                )
+                await lk.egress.stop_egress(proto_egress.StopEgressRequest(egress_id=egress_id))
             except Exception:
-                log.exception(
-                    "Failed to roll back Egress %s after persistence error", egress_id
-                )
+                log.exception("Failed to roll back Egress %s after persistence error", egress_id)
         await db_mod.rooms.update_one(
-            {"room_name": room_name, "mobile_recording.request_id": request_id},
-            {"$set": {"mobile_recording.status": "failed"}},
+            {"room_name": room_name, f"{lock}.request_id": request_id},
+            {"$unset": {lock: ""}},
         )
-        log.exception("Mobile Egress start failed for room %s", room_name)
+        log.exception("Egress start failed for %s in room %s", identity, room_name)
         if isinstance(error, HTTPException):
             raise
         raise HTTPException(
             status_code=502,
-            detail="LiveKit could not start the recording.",
+            detail="LiveKit n'a pas pu démarrer l'enregistrement (la caméra est-elle active ?).",
         ) from error
     finally:
         if lk:
@@ -215,84 +196,44 @@ async def mobile_start_recording(
 
 @router.post("/mobile/rooms/{room_name}/recording/stop")
 async def mobile_stop_recording(
-    room_name: str, account: Account = Depends(current_account)
+    room_name: str,
+    participant: str,
+    account: Account = Depends(current_account),
 ):
+    """Arrête l'enregistrement d'un participant."""
     from livekit import api as lkapi
     from livekit.protocol import egress as proto_egress
 
     require_manual_recording_mode()
-    room = await get_authorized_room(room_name, account, require_control=True)
-    control = room.get("mobile_recording") or {}
-    egress_id = control.get("egress_id")
-    if not egress_id:
-        raise HTTPException(status_code=409, detail="No mobile recording is active.")
+    identity = participant.strip()
+    await _authorize_participant_recording(room_name, account, identity)
 
     recording = await db_mod.recs.find_one(
-        {"egress_id": egress_id, "room_name": room_name},
-        {"_id": 0, "status": 1},
-    )
-    if not recording or recording.get("status") in {
-        "completed",
-        "failed",
-        "stopped",
-        "EGRESS_COMPLETE",
-        "EGRESS_FAILED",
-        "EGRESS_ABORTED",
-    }:
-        raise HTTPException(status_code=409, detail="No active recording was found.")
-
-    previous_status = control.get("status", "recording")
-    stop_reservation = await db_mod.rooms.update_one(
         {
             "room_name": room_name,
-            "mobile_recording.egress_id": egress_id,
-            "mobile_recording.status": {
-                "$nin": [
-                    "stopping",
-                    "completed",
-                    "failed",
-                    "stopped",
-                    "EGRESS_ENDING",
-                    "EGRESS_COMPLETE",
-                    "EGRESS_FAILED",
-                    "EGRESS_ABORTED",
-                ]
-            },
+            "participant_identity": identity,
+            "status": {"$nin": TERMINAL_STATUSES},
         },
-        {"$set": {"mobile_recording.status": "stopping"}},
+        {"_id": 0, "egress_id": 1, "mobile_stop_requested_at": 1},
+        sort=[("requested_at", -1)],
     )
-    if stop_reservation.modified_count != 1:
-        raise HTTPException(
-            status_code=409, detail="The recording is already stopping."
-        )
+    if not recording:
+        raise HTTPException(status_code=409, detail="Aucun enregistrement actif pour ce participant.")
+    if recording.get("mobile_stop_requested_at"):
+        raise HTTPException(status_code=409, detail="L'enregistrement est déjà en cours d'arrêt.")
+    egress_id = recording["egress_id"]
 
     lk = None
-    stop_requested_at = datetime.now(UTC)
     try:
         await db_mod.recs.update_one(
             {"egress_id": egress_id},
-            {
-                "$set": {
-                    "mobile_stop_requested_at": stop_requested_at,
-                    "stop_reason": "mobile",
-                }
-            },
+            {"$set": {"mobile_stop_requested_at": datetime.now(UTC), "stop_reason": "participant"}},
         )
         lk = lkapi.LiveKitAPI(LK_URL, LK_KEY, LK_SECRET)
-        info = await lk.egress.stop_egress(
-            proto_egress.StopEgressRequest(egress_id=egress_id)
-        )
-        await db_mod.rooms.update_one(
-            {"room_name": room_name, "mobile_recording.egress_id": egress_id},
-            {
-                "$set": {
-                    "mobile_recording.stopped_by": account.uid,
-                    "mobile_recording.stop_requested_at": datetime.now(UTC),
-                }
-            },
-        )
+        info = await lk.egress.stop_egress(proto_egress.StopEgressRequest(egress_id=egress_id))
         return {
             "room_name": room_name,
+            "participant": identity,
             "egress_id": info.egress_id,
             "status": egress_status(info.status),
         }
@@ -301,45 +242,35 @@ async def mobile_stop_recording(
             {"egress_id": egress_id},
             {"$unset": {"mobile_stop_requested_at": "", "stop_reason": ""}},
         )
-        await db_mod.rooms.update_one(
-            {
-                "room_name": room_name,
-                "mobile_recording.egress_id": egress_id,
-                "mobile_recording.status": "stopping",
-            },
-            {"$set": {"mobile_recording.status": previous_status}},
-        )
-        log.exception("Mobile Egress stop failed for room %s", room_name)
-        raise HTTPException(
-            status_code=502,
-            detail="LiveKit could not stop the recording.",
-        ) from error
+        log.exception("Egress stop failed for %s in room %s", identity, room_name)
+        raise HTTPException(status_code=502, detail="LiveKit n'a pas pu arrêter l'enregistrement.") from error
     finally:
         if lk:
             await lk.aclose()
 
 
-@router.get("/mobile/rooms/{room_name}/recording")
-async def mobile_recording_status(
-    room_name: str, account: Account = Depends(current_account)
-):
-    room = await get_authorized_room(
-        room_name, account, allow_finished=True, require_control=False
-    )
-    control = room.get("mobile_recording") or {}
-    egress_id = control.get("egress_id")
-    if not egress_id:
-        return {"room_name": room_name, "status": control.get("status", "not_started")}
-
-    recording = await db_mod.recs.find_one({"egress_id": egress_id}, {"_id": 0})
-    if not recording:
-        return {
-            "room_name": room_name,
-            "egress_id": egress_id,
-            "status": control.get("status", "starting"),
-        }
-    sign_recording_files(recording)
-    return recording
+@router.get("/mobile/rooms/{room_name}/recordings")
+async def room_recordings_status(room_name: str, account: Account = Depends(current_account)):
+    """État des enregistrements d'une room, un par participant (le plus récent) ; un athlète ne voit que le sien."""
+    room = await get_authorized_room(room_name, account, allow_finished=True, require_control=False)
+    staff = can_control_recording(account, room)
+    docs = await db_mod.recs.find(
+        {"room_name": room_name, "participant_identity": {"$exists": True}}, {"_id": 0}
+    ).sort("requested_at", -1).to_list(length=200)
+    latest: dict[str, dict] = {}
+    for d in docs:
+        ident = d["participant_identity"]
+        if not staff and identity_uid(ident) != account.uid:
+            continue
+        latest.setdefault(ident, d)
+    out = []
+    for d in latest.values():
+        sign_recording_files(d)
+        for k in ("stop_deadline_at", "mobile_stop_requested_at", "duration_stop_retry_after"):
+            if isinstance(d.get(k), datetime):
+                d[k] = d[k].isoformat()
+        out.append(d)
+    return {"room_name": room_name, "recordings": out}
 
 
 @router.post("/webhook/livekit")
@@ -384,10 +315,6 @@ async def livekit_webhook(request: Request):
                 }
             },
             upsert=True,
-        )
-        await db_mod.rooms.update_one(
-            {"room_name": room_name, "mobile_recording.egress_id": egress_id},
-            {"$set": {"mobile_recording.status": "recording"}},
         )
         if r:
             await r.publish(
@@ -442,10 +369,11 @@ async def livekit_webhook(request: Request):
                 file_results[0].get("endedAt")
             )
         await db_mod.recs.update_one({"egress_id": egress_id}, {"$set": update}, upsert=True)
-        await db_mod.rooms.update_one(
-            {"room_name": room_name, "mobile_recording.egress_id": egress_id},
-            {"$set": {"mobile_recording.status": update["status"]}},
-        )
+        rec = await db_mod.recs.find_one({"egress_id": egress_id}, {"participant_identity": 1})
+        if rec and rec.get("participant_identity"):
+            await db_mod.rooms.update_one(
+                {"room_name": room_name}, {"$unset": {_lock_key(rec["participant_identity"]): ""}}
+            )
         if r:
             await r.publish(
                 "egress:events",
@@ -464,9 +392,5 @@ async def livekit_webhook(request: Request):
             {"egress_id": egress_id},
             {"$set": {"status": status, "updated_at": datetime.now(UTC).isoformat()}},
             upsert=True,
-        )
-        await db_mod.rooms.update_one(
-            {"room_name": room_name, "mobile_recording.egress_id": egress_id},
-            {"$set": {"mobile_recording.status": status}},
         )
     return {"ok": True}

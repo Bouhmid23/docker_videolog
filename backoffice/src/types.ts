@@ -258,6 +258,9 @@ export interface SessionRecording {
   mp4_url?: string;
   duration_s?: number;
   video_started_at?: string;
+  participant_uid?: string;
+  participant_identity?: string;
+  participant_name?: string;
 }
 
 export interface SessionDetail {
