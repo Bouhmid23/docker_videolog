@@ -1,6 +1,6 @@
 """
 Telemetry Agent - Videolog POC (Sport Coach)
-Connects to one or more LiveKit rooms, listens for DataTracks topic="telemetry",
+Connects to one or more LiveKit rooms, listens for DataTracks topic="telemetry" (and "posture", stored raw),
 enriches events with PTS, and publishes them to Redis Streams.
 
 Configuration:
@@ -43,6 +43,8 @@ ROOM_NAMES = [
     if name.strip()
 ]
 STREAM_KEY = "telemetry:stream"
+POSTURE_STREAM_KEY = "posture:stream"
+POSTURE_STREAM_MAXLEN = int(os.environ.get("POSTURE_STREAM_MAXLEN", "500000"))
 PACKET_VERSION = 2
 PACKET_SIZE = 21
 PACKET_VERSION_V3 = 3
@@ -210,8 +212,33 @@ def decode_binary_packet(packet_bytes: bytes, received_ms: float) -> dict | None
     return decoded
 
 
+async def on_posture_received(room_name: str, packet: rtc.DataPacket):
+    """Conserve le paquet de pose brut (non décodé) pour le replay de l'avatar."""
+    if not redis_client:
+        return
+    identity = packet.participant.identity if packet.participant else "unknown"
+    await redis_client.xadd(
+        POSTURE_STREAM_KEY,
+        {
+            "room_name": room_name,
+            "participant": identity,
+            "server_ts": str(time.time() * 1000),
+            "packet_b64": base64.b64encode(bytes(packet.data)).decode("ascii"),
+        },
+        maxlen=POSTURE_STREAM_MAXLEN,
+        approximate=True,
+    )
+
+
 async def on_data_received(room_name: str, packet: rtc.DataPacket):
-    if getattr(packet, "topic", None) != "telemetry":
+    topic = getattr(packet, "topic", None)
+    if topic == "posture":
+        try:
+            await on_posture_received(room_name, packet)
+        except Exception as e:
+            log.warning("[%s] posture non enregistrée: %s", room_name, e)
+        return
+    if topic != "telemetry":
         return
 
     identity = packet.participant.identity if packet.participant else "unknown"

@@ -3,11 +3,13 @@ MongoDB Writer — Videolog POC
 Consomme Redis Streams → insère en batch dans MongoDB.
 Inclut: alerts stream, dead letter queue, session sync.
 """
-import asyncio, json, os, logging
+import asyncio, base64, binascii, json, os, logging
 from datetime import datetime, UTC
 
 import redis.asyncio as aioredis
+from bson import Binary
 from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import UpdateOne
 
 logging.basicConfig(level=logging.INFO,
     format="%(asctime)s [WRITER] %(levelname)s %(message)s")
@@ -23,6 +25,10 @@ CONSUMER_GROUP = "mongo-writers"
 CONSUMER_NAME  = "writer-1"
 DLQ_TIMEOUT_MS = 30_000
 DLQ_STREAM     = "telemetry:dlq"
+POSTURE_STREAM = "posture:stream"
+POSTURE_BUCKET_MS = 2000          # un document Mongo = 2 s de paquets d'un sportif
+POSTURE_BATCH_SIZE = int(os.environ.get("POSTURE_BATCH_SIZE", "500"))
+POSTURE_TTL_DAYS = max(1, int(os.environ.get("POSTURE_TTL_DAYS", "30")))
 
 
 def without_posture(value):
@@ -45,7 +51,7 @@ def number_or_none(value, cast=float, default=0):
 
 
 async def ensure_groups(r: aioredis.Redis):
-    for stream in (STREAM_KEY, ALERTS_STREAM):
+    for stream in (STREAM_KEY, ALERTS_STREAM, POSTURE_STREAM):
         try:
             await r.xgroup_create(stream, CONSUMER_GROUP, id="0", mkstream=True)
             log.info(f"📌 Group '{CONSUMER_GROUP}' créé sur {stream}")
@@ -120,6 +126,78 @@ def parse_alert(msg_id: str, data: dict) -> dict:
     }
 
 
+def parse_posture(msg_id: str, data: dict) -> dict | None:
+    """Entrée du stream posture -> paquet à ranger, ou None si illisible."""
+    try:
+        packet = base64.b64decode(data["packet_b64"], validate=True)
+        server_ts = float(data["server_ts"])
+        room_name = data["room_name"]
+        participant = data["participant"]
+    except (KeyError, ValueError, TypeError, binascii.Error):
+        return None
+    if not packet or not room_name or not participant:
+        return None
+    return {"id": msg_id, "room_name": room_name, "participant": participant,
+            "server_ts": server_ts, "packet": packet}
+
+
+def build_posture_ops(entries: list[dict]) -> list[UpdateOne]:
+    """Regroupe les paquets par (salle, sportif, tranche de 2 s) : une opération par document."""
+    buckets: dict[tuple, list[dict]] = {}
+    for e in entries:
+        key = (e["room_name"], e["participant"], int(e["server_ts"] // POSTURE_BUCKET_MS))
+        buckets.setdefault(key, []).append({"id": e["id"], "ts": e["server_ts"], "b": Binary(e["packet"])})
+    now = datetime.now(UTC)
+    return [
+        UpdateOne(
+            {"room_name": room, "participant": who, "bucket": bucket},
+            {"$push": {"packets": {"$each": packets}}, "$setOnInsert": {"inserted_at": now}},
+            upsert=True,
+        )
+        for (room, who, bucket), packets in buckets.items()
+    ]
+
+
+async def flush_postures(postures_col, entries: list[dict]):
+    if entries:
+        await postures_col.bulk_write(build_posture_ops(entries), ordered=False)
+
+
+async def ensure_posture_indexes(postures_col):
+    await postures_col.create_index(
+        [("room_name", 1), ("participant", 1), ("bucket", 1)], unique=True)
+    await postures_col.create_index("inserted_at", expireAfterSeconds=POSTURE_TTL_DAYS * 24 * 3600)
+
+
+async def process_posture_messages(r: aioredis.Redis, postures_col, messages):
+    """Parse, écrit puis acquitte. Les messages illisibles sont acquittés et ignorés."""
+    entries, bad = [], []
+    for msg_id, data in messages:
+        entry = parse_posture(msg_id, data)
+        (entries if entry else bad).append(entry or msg_id)
+    await flush_postures(postures_col, entries)
+    acks = [e["id"] for e in entries] + bad
+    if acks:
+        await r.xack(POSTURE_STREAM, CONSUMER_GROUP, *acks)
+    if bad:
+        log.warning(f"posture: {len(bad)} paquets illisibles ignorés")
+    return len(entries)
+
+
+async def reclaim_posture(r: aioredis.Redis, postures_col):
+    try:
+        result = await r.xautoclaim(
+            POSTURE_STREAM, CONSUMER_GROUP, CONSUMER_NAME,
+            min_idle_time=DLQ_TIMEOUT_MS, start_id="0-0", count=POSTURE_BATCH_SIZE,
+        )
+        messages = result[1] if len(result) > 1 else []
+        if messages:
+            log.warning(f"♻️  {len(messages)} paquets posture réclamés")
+            await process_posture_messages(r, postures_col, messages)
+    except Exception as e:
+        log.debug(f"xautoclaim posture: {e}")
+
+
 async def reclaim_pending(r: aioredis.Redis, col):
     """Récupère les messages PEL non ACK depuis > DLQ_TIMEOUT_MS."""
     try:
@@ -154,6 +232,7 @@ async def writer():
     mongo    = AsyncIOMotorClient(MONGO_URL)
     col      = mongo.videolog.telemetry
     alerts   = mongo.videolog.alerts
+    postures = mongo.videolog.postures
     sessions = mongo.videolog.sessions
 
     await r.ping(); log.info("✅ Redis OK")
@@ -185,6 +264,11 @@ async def writer():
         ])
     except Exception:
         log.exception("Failed to create telemetry history index")
+
+    try:
+        await ensure_posture_indexes(postures)
+    except Exception:
+        log.exception("Failed to create postures indexes")
 
     buf_tel, buf_alt = [], []
     acks_tel, acks_alt = [], []
@@ -230,10 +314,19 @@ async def writer():
                 log.warning(f"🚨 {len(buf_alt)} alertes persistées")
                 buf_alt.clear(); acks_alt.clear()
 
+            # Postures : lecture sans blocage, un lot par itération
+            posture_res = await r.xreadgroup(
+                CONSUMER_GROUP, CONSUMER_NAME, {POSTURE_STREAM: ">"},
+                count=POSTURE_BATCH_SIZE,
+            )
+            for _stream, messages in posture_res or []:
+                await process_posture_messages(r, postures, messages)
+
             # Reclaim PEL toutes les 100 itérations
             reclaim_counter += 1
             if reclaim_counter >= 100:
                 await reclaim_pending(r, col)
+                await reclaim_posture(r, postures)
                 reclaim_counter = 0
 
             # Sync sessions toutes les 30s (SCAN non bloquant au lieu de KEYS)

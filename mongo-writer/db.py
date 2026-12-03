@@ -14,6 +14,7 @@ db = mongo[MONGO_DB_NAME]
 
 # Collections existantes
 col = db.telemetry
+postures_col = db.postures   # paquets de pose bruts, tranches de 2 s, conservés POSTURE_TTL_DAYS jours
 recs = db.recordings
 sess = db.sessions
 alerts = db.alerts
