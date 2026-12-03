@@ -52,6 +52,7 @@ import type {
   WorkoutComment,
   WorkoutTemplate,
 } from "../../types";
+import { confirmAction } from "../../components/ui/confirm";
 
 function mondayOf(d: Date): Date {
   const copy = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
@@ -140,13 +141,13 @@ function DraggablePlannedCard({
           </Group>
           <Group gap={2} onPointerDown={(e) => e.stopPropagation()}>
             <Tooltip label="Détails & discussion">
-              <ActionIcon size="xs" variant="subtle" onClick={() => onOpenDetail(workout)}>
+              <ActionIcon aria-label="Détails & discussion" size="xs" variant="subtle" onClick={() => onOpenDetail(workout)}>
                 <MessageSquare size={12} />
               </ActionIcon>
             </Tooltip>
             {onStartLive && workout.status !== "done" && !isWorkoutPast(workout) && (
               <Tooltip label="Démarrer en live">
-                <ActionIcon size="xs" color="cyan" variant="subtle" onClick={() => onStartLive(workout)}>
+                <ActionIcon aria-label="Démarrer en live" size="xs" color="cyan" variant="subtle" onClick={() => onStartLive(workout)}>
                   <Video size={12} />
                 </ActionIcon>
               </Tooltip>
@@ -154,7 +155,7 @@ function DraggablePlannedCard({
             <Menu withinPortal position="bottom-end">
               <Menu.Target>
                 <Tooltip label="Exporter (.fit / .zwo / .erg)">
-                  <ActionIcon size="xs" variant="subtle">
+                  <ActionIcon aria-label="Exporter (.fit / .zwo / .erg)" size="xs" variant="subtle">
                     <Download size={12} />
                   </ActionIcon>
                 </Tooltip>
@@ -172,7 +173,7 @@ function DraggablePlannedCard({
               </Menu.Dropdown>
             </Menu>
             <Tooltip label="Supprimer">
-              <ActionIcon size="xs" color="red" variant="subtle" onClick={() => onDelete(workout.id)}>
+              <ActionIcon aria-label="Supprimer" size="xs" color="red" variant="subtle" onClick={() => onDelete(workout.id)}>
                 <Trash2 size={12} />
               </ActionIcon>
             </Tooltip>
@@ -225,7 +226,7 @@ function DayCell({
         <Text size="xs" fw={700} c="dimmed">
           {label}
         </Text>
-        <ActionIcon size="xs" variant="subtle" onClick={() => onQuickAdd(dateStr)}>
+        <ActionIcon aria-label="Ajouter une séance ce jour" size="xs" variant="subtle" onClick={() => onQuickAdd(dateStr)}>
           <Plus size={12} />
         </ActionIcon>
       </Group>
@@ -511,13 +512,13 @@ export function CalendarPage() {
           >
             + Objectif
           </Button>
-          <ActionIcon variant="default" onClick={() => setWeekStart(addDays(weekStart, -7))}>
+          <ActionIcon aria-label="Semaine précédente" variant="default" onClick={() => setWeekStart(addDays(weekStart, -7))}>
             <ChevronLeft size={16} />
           </ActionIcon>
           <Button variant="default" size="xs" onClick={() => setWeekStart(mondayOf(new Date()))}>
             Aujourd&apos;hui
           </Button>
-          <ActionIcon variant="default" onClick={() => setWeekStart(addDays(weekStart, 7))}>
+          <ActionIcon aria-label="Semaine suivante" variant="default" onClick={() => setWeekStart(addDays(weekStart, 7))}>
             <ChevronRight size={16} />
           </ActionIcon>
         </Group>
@@ -568,12 +569,14 @@ export function CalendarPage() {
                     >
                       [{g.priority}] {g.title}
                     </Badge>
-                    <ActionIcon
+                    <ActionIcon aria-label="Supprimer l'objectif"
                       size="xs"
                       color="red"
                       variant="subtle"
                       title="Supprimer l'objectif"
-                      onClick={() => deleteGoalMutation.mutate(g.id)}
+                      onClick={() =>
+ confirmAction({ title: "Supprimer l'objectif", message: "Cet objectif sera supprimé.", confirmLabel: "Supprimer l'objectif", onConfirm: () => deleteGoalMutation.mutate(g.id) })
+}
                     >
                       <Trash2 size={11} />
                     </ActionIcon>
@@ -584,7 +587,9 @@ export function CalendarPage() {
                     key={w.id}
                     workout={w}
                     onExport={handleExport}
-                    onDelete={(id) => deletePlannedMutation.mutate(id)}
+                    onDelete={(id) =>
+ confirmAction({ title: "Supprimer la séance planifiée", message: "Cette séance sera retirée du calendrier.", confirmLabel: "Supprimer la séance", onConfirm: () => deletePlannedMutation.mutate(id) })
+}
                     onStartLive={isStaff ? (workout) => startLiveMutation.mutate(workout) : undefined}
                     onOpenDetail={setDetailWorkout}
                   />

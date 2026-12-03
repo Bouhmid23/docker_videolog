@@ -63,6 +63,33 @@ export const videologTheme = createTheme({
     Select: {
       defaultProps: {
         radius: 10,
+        nothingFoundMessage: "Aucun résultat",
+        checkIconPosition: "right",
+        comboboxProps: { transitionProps: { transition: "pop", duration: 120 }, shadow: "md" },
+      },
+    },
+    MultiSelect: {
+      defaultProps: {
+        radius: 10,
+        comboboxProps: { transitionProps: { transition: "pop", duration: 120 }, shadow: "md" },
+      },
+    },
+    Modal: {
+      defaultProps: {
+        radius: 14,
+        overlayProps: { backgroundOpacity: 0.55, blur: 4 },
+        transitionProps: { transition: "pop", duration: 160 },
+      },
+    },
+    Menu: {
+      defaultProps: {
+        radius: 10,
+        transitionProps: { transition: "pop-top-right", duration: 120 },
+      },
+    },
+    Tooltip: {
+      defaultProps: {
+        openDelay: 300,
       },
     },
     Badge: {

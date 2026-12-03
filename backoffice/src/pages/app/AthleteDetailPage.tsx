@@ -16,6 +16,7 @@ import { useAuth } from "../../auth/AuthProvider";
 import { ThresholdsCard } from "../../components/analysis/ThresholdsCard";
 import { ApiError, apiFetch } from "../../lib/api";
 import type { UserProfile } from "../../types";
+import { PageSkeleton } from "../../components/ui/Skeletons";
 
 interface AthleteDetailResponse {
   uid: string;
@@ -36,7 +37,7 @@ export function AthleteDetailPage() {
     enabled: Boolean(orgId && uid),
   });
 
-  if (isLoading) return <Text>Chargement...</Text>;
+  if (isLoading) return <PageSkeleton />;
   if (error) {
     return (
       <Alert color="red">

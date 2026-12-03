@@ -304,7 +304,7 @@ export function WorkoutBuilderModal({
                     updateStep(idx, { note: e.currentTarget.value || null })
                   }
                 />
-                <ActionIcon color="red" variant="subtle" onClick={() => removeStep(idx)}>
+                <ActionIcon color="red" variant="subtle" aria-label="Retirer cette étape" onClick={() => removeStep(idx)}>
                   <Trash2 size={14} />
                 </ActionIcon>
               </Group>

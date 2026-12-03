@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import {
   Button,
   Divider,
-  MultiSelect,
   NumberInput,
   Paper,
   Stack,
@@ -16,6 +15,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useAuth } from "../../auth/AuthProvider";
 import { ApiError, apiFetch } from "../../lib/api";
 import { SPORTS } from "../../lib/constants";
+import { MultiSelect } from "../../components/ui/MultiSelect";
 
 export function OrgSettingsPage() {
   const { activeMembership, refreshMe } = useAuth();

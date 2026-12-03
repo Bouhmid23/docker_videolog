@@ -23,6 +23,7 @@ import { useAuth } from "../../auth/AuthProvider";
 import { ApiError, apiFetch } from "../../lib/api";
 import { SPORTS, formatSportLabel } from "../../lib/constants";
 import type { GroupItem, OrgMember, TrainingPlan, WorkoutTemplate } from "../../types";
+import { confirmAction } from "../../components/ui/confirm";
 
 export function TrainingPlansPage() {
   const { activeMembership } = useAuth();
@@ -202,7 +203,7 @@ export function TrainingPlansPage() {
                   {isStaff && (
                     <Group gap={4}>
                       <Tooltip label="Modifier le plan">
-                        <ActionIcon
+                        <ActionIcon aria-label="Modifier le plan"
                           size="sm"
                           color="cyan"
                           variant="subtle"
@@ -212,11 +213,13 @@ export function TrainingPlansPage() {
                         </ActionIcon>
                       </Tooltip>
                       <Tooltip label="Supprimer le plan">
-                        <ActionIcon
+                        <ActionIcon aria-label="Supprimer le plan"
                           size="sm"
                           color="red"
                           variant="subtle"
-                          onClick={() => deleteMutation.mutate(p.id)}
+                          onClick={() =>
+ confirmAction({ title: "Supprimer le plan", message: "Ce plan d'entraînement sera supprimé.", confirmLabel: "Supprimer le plan", onConfirm: () => deleteMutation.mutate(p.id) })
+}
                         >
                           <Trash2 size={14} />
                         </ActionIcon>
@@ -321,7 +324,7 @@ export function TrainingPlansPage() {
                 <Text size="xs">
                   J+{it.day_offset} — {it.title}
                 </Text>
-                <ActionIcon
+                <ActionIcon aria-label="Retirer cet élément"
                   size="xs"
                   color="red"
                   variant="subtle"

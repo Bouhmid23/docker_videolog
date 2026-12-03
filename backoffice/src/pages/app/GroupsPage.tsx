@@ -5,7 +5,6 @@ import {
   Button,
   Group,
   Modal,
-  MultiSelect,
   Paper,
   Select,
   Stack,
@@ -22,6 +21,8 @@ import { useAuth } from "../../auth/AuthProvider";
 import { ApiError, apiFetch } from "../../lib/api";
 import { SPORTS } from "../../lib/constants";
 import type { GroupItem, OrgMember } from "../../types";
+import { MultiSelect } from "../../components/ui/MultiSelect";
+import { confirmAction } from "../../components/ui/confirm";
 
 export function GroupsPage() {
   const { activeMembership } = useAuth();
@@ -101,7 +102,8 @@ export function GroupsPage() {
 
       <Paper withBorder radius="md" p="md">
         {groupsData?.groups.length ? (
-          <Table striped highlightOnHover>
+          <Table.ScrollContainer minWidth={640}>
+<Table striped highlightOnHover>
             <Table.Thead>
               <Table.Tr>
                 <Table.Th>Nom</Table.Th>
@@ -120,10 +122,12 @@ export function GroupsPage() {
                   <Table.Td>{g.coach_uids.length}</Table.Td>
                   {isAdmin && (
                     <Table.Td>
-                      <ActionIcon
+                      <ActionIcon aria-label="Supprimer le groupe"
                         color="red"
                         variant="subtle"
-                        onClick={() => deleteMutation.mutate(g.id)}
+                        onClick={() =>
+ confirmAction({ title: "Supprimer le groupe", message: "Le groupe sera supprimé ; les membres restent dans l'organisation.", confirmLabel: "Supprimer le groupe", onConfirm: () => deleteMutation.mutate(g.id) })
+}
                       >
                         <Trash2 size={15} />
                       </ActionIcon>
@@ -133,6 +137,7 @@ export function GroupsPage() {
               ))}
             </Table.Tbody>
           </Table>
+</Table.ScrollContainer>
         ) : (
           <Text size="sm" c="dimmed">
             Aucun groupe créé.

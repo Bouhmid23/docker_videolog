@@ -8,7 +8,6 @@ import {
   CopyButton,
   Group,
   Modal,
-  MultiSelect,
   Paper,
   Select,
   Stack,
@@ -26,6 +25,8 @@ import { useAuth } from "../../auth/AuthProvider";
 import { ApiError, apiFetch } from "../../lib/api";
 import { ROLE_LABELS } from "../../lib/constants";
 import type { GroupItem, MemberRole, OrgMember } from "../../types";
+import { MultiSelect } from "../../components/ui/MultiSelect";
+import { confirmAction } from "../../components/ui/confirm";
 
 export function MembersPage() {
   const { activeMembership } = useAuth();
@@ -184,7 +185,8 @@ export function MembersPage() {
       </Group>
 
       <Paper withBorder radius="md" p="md">
-        <Table striped highlightOnHover>
+        <Table.ScrollContainer minWidth={640}>
+<Table striped highlightOnHover>
           <Table.Thead>
             <Table.Tr>
               <Table.Th>Nom</Table.Th>
@@ -254,10 +256,12 @@ export function MembersPage() {
                         </Button>
                       )}
                       {m.role !== "owner" && (
-                        <ActionIcon
+                        <ActionIcon aria-label="Retirer ce membre"
                           color="red"
                           variant="subtle"
-                          onClick={() => removeMutation.mutate(m.uid)}
+                          onClick={() =>
+ confirmAction({ title: "Retirer ce membre", message: "Le membre perdra l'accès à l'organisation.", confirmLabel: "Retirer le membre", onConfirm: () => removeMutation.mutate(m.uid) })
+}
                           title="Retirer"
                         >
                           <Trash2 size={15} />
@@ -270,6 +274,7 @@ export function MembersPage() {
             ))}
           </Table.Tbody>
         </Table>
+</Table.ScrollContainer>
       </Paper>
 
       <Modal opened={inviteOpen} onClose={closeInvite} title="Inviter un membre">

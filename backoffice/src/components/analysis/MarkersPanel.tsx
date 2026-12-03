@@ -101,7 +101,7 @@ export function MarkersPanel({
 
                   {canManageMarkers && markerId && (
                     <Tooltip label="Supprimer le marqueur">
-                      <ActionIcon
+                      <ActionIcon aria-label="Supprimer le marqueur"
                         size="sm"
                         color="red"
                         variant="subtle"

@@ -453,7 +453,7 @@ export function SessionDetailPage() {
               </Text>
               <CopyButton value={session.room_name}>
                 {({ copied, copy }) => (
-                  <ActionIcon
+                  <ActionIcon aria-label="Copier l'identifiant"
                     size="xs"
                     variant="subtle"
                     color={copied ? "teal" : "gray"}

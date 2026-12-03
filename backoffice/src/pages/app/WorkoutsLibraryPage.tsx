@@ -23,6 +23,8 @@ import { WorkoutIntensityBar } from "../../components/planning/WorkoutIntensityB
 import { ApiError, apiFetch } from "../../lib/api";
 import { SPORTS, formatSportLabel } from "../../lib/constants";
 import type { WorkoutStep, WorkoutTemplate } from "../../types";
+import { confirmAction } from "../../components/ui/confirm";
+import { ListSkeleton } from "../../components/ui/Skeletons";
 
 export function WorkoutsLibraryPage() {
   const { activeMembership } = useAuth();
@@ -170,7 +172,7 @@ export function WorkoutsLibraryPage() {
       </Group>
 
       {isLoading ? (
-        <Text c="dimmed">Chargement...</Text>
+        <ListSkeleton />
       ) : items.length === 0 ? (
         <Card withBorder p="lg">
           <Text c="dimmed" style={{ textAlign: "center" }}>
@@ -192,7 +194,7 @@ export function WorkoutsLibraryPage() {
                   {isStaff && (
                     <Group gap={4}>
                       <Tooltip label="Modifier">
-                        <ActionIcon
+                        <ActionIcon aria-label="Modifier"
                           size="sm"
                           variant="subtle"
                           onClick={() => {
@@ -204,7 +206,7 @@ export function WorkoutsLibraryPage() {
                         </ActionIcon>
                       </Tooltip>
                       <Tooltip label="Dupliquer">
-                        <ActionIcon
+                        <ActionIcon aria-label="Dupliquer"
                           size="sm"
                           variant="subtle"
                           onClick={() => duplicateMutation.mutate(tpl.id)}
@@ -213,11 +215,13 @@ export function WorkoutsLibraryPage() {
                         </ActionIcon>
                       </Tooltip>
                       <Tooltip label="Supprimer">
-                        <ActionIcon
+                        <ActionIcon aria-label="Supprimer"
                           size="sm"
                           color="red"
                           variant="subtle"
-                          onClick={() => deleteMutation.mutate(tpl.id)}
+                          onClick={() =>
+ confirmAction({ title: "Supprimer la séance type", message: "Cette séance sera supprimée de la bibliothèque.", confirmLabel: "Supprimer la séance", onConfirm: () => deleteMutation.mutate(tpl.id) })
+}
                         >
                           <Trash2 size={14} />
                         </ActionIcon>

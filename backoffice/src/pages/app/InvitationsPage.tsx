@@ -6,7 +6,6 @@ import {
   CopyButton,
   Group,
   Modal,
-  MultiSelect,
   Paper,
   Select,
   Stack,
@@ -25,6 +24,8 @@ import { useAuth } from "../../auth/AuthProvider";
 import { ApiError, apiFetch } from "../../lib/api";
 import { ROLE_LABELS, formatSportLabel } from "../../lib/constants";
 import type { GroupItem, InvitationItem, JoinRequestItem } from "../../types";
+import { MultiSelect } from "../../components/ui/MultiSelect";
+import { confirmAction } from "../../components/ui/confirm";
 
 const INV_STATUS_COLOR: Record<string, string> = {
   pending: "blue",
@@ -250,7 +251,8 @@ export function InvitationsPage() {
         <Tabs.Panel value="requests">
           <Paper withBorder radius="md" p="md">
             {reqsData?.join_requests.length ? (
-              <Table striped highlightOnHover>
+              <Table.ScrollContainer minWidth={640}>
+<Table striped highlightOnHover>
                 <Table.Thead>
                   <Table.Tr>
                     <Table.Th>Candidat</Table.Th>
@@ -364,6 +366,7 @@ export function InvitationsPage() {
                   ))}
                 </Table.Tbody>
               </Table>
+</Table.ScrollContainer>
             ) : (
               <Text size="sm" c="dimmed">
                 Aucune demande d'adhésion reçue pour le moment.
@@ -375,7 +378,8 @@ export function InvitationsPage() {
         <Tabs.Panel value="invitations">
           <Paper withBorder radius="md" p="md">
             {invsData?.invitations.length ? (
-              <Table striped highlightOnHover>
+              <Table.ScrollContainer minWidth={640}>
+<Table striped highlightOnHover>
                 <Table.Thead>
                   <Table.Tr>
                     <Table.Th>E-mail</Table.Th>
@@ -419,7 +423,9 @@ export function InvitationsPage() {
                               size="xs"
                               color="red"
                               variant="subtle"
-                              onClick={() => revokeMutation.mutate(inv.id)}
+                              onClick={() =>
+ confirmAction({ title: "Révoquer l'invitation", message: "Le lien envoyé ne fonctionnera plus.", confirmLabel: "Révoquer", onConfirm: () => revokeMutation.mutate(inv.id) })
+}
                             >
                               Révoquer
                             </Button>
@@ -430,6 +436,7 @@ export function InvitationsPage() {
                   ))}
                 </Table.Tbody>
               </Table>
+</Table.ScrollContainer>
             ) : (
               <Text size="sm" c="dimmed">
                 Aucune invitation envoyée.

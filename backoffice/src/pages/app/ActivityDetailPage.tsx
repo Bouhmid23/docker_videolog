@@ -4,12 +4,9 @@ import {
   Badge,
   Button,
   Card,
-  Center,
   Divider,
   Grid,
   Group,
-  Loader,
-  MultiSelect,
   Paper,
   Progress,
   Select,
@@ -34,6 +31,9 @@ import type {
   ActivityDetail,
   ActivityStreams,
 } from "../../types";
+import { MultiSelect } from "../../components/ui/MultiSelect";
+import { confirmAction } from "../../components/ui/confirm";
+import { PageSkeleton } from "../../components/ui/Skeletons";
 
 function formatDur(s: number): string {
   const sec = Math.max(0, Math.round(s));
@@ -157,11 +157,7 @@ export function ActivityDetailPage() {
   });
 
   if (isLoading) {
-    return (
-      <Center py="xl">
-        <Loader />
-      </Center>
-    );
+    return <PageSkeleton />;
   }
 
   if (error || !activity) {
@@ -210,7 +206,9 @@ export function ActivityDetailPage() {
             color="red"
             leftSection={<Trash2 size={14} />}
             loading={deleteMutation.isPending}
-            onClick={() => deleteMutation.mutate()}
+            onClick={() =>
+ confirmAction({ title: "Supprimer l'activité", message: "Cette activité et ses données seront supprimées définitivement.", confirmLabel: "Supprimer l'activité", onConfirm: () => deleteMutation.mutate() })
+}
           >
             Supprimer
           </Button>
@@ -417,7 +415,8 @@ export function ActivityDetailPage() {
                 <Title order={4} mb="sm">
                   Tours / Intervalles ({activity.laps.length})
                 </Title>
-                <Table striped>
+                <Table.ScrollContainer minWidth={640}>
+<Table striped>
                   <Table.Thead>
                     <Table.Tr>
                       <Table.Th>#</Table.Th>
@@ -439,6 +438,7 @@ export function ActivityDetailPage() {
                     ))}
                   </Table.Tbody>
                 </Table>
+</Table.ScrollContainer>
               </Card>
             )}
           </Stack>

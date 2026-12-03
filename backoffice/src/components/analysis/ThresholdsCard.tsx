@@ -208,7 +208,8 @@ export function ThresholdsCard({ orgId, uid, canEdit = true }: ThresholdsCardPro
             <Text size="xs" fw={600} c="dimmed" mb={6}>
               ZONES DE PUISSANCE (COGGAN — FTP {activeForSport.ftp_w} W)
             </Text>
-            <Table withTableBorder striped>
+            <Table.ScrollContainer minWidth={640}>
+<Table withTableBorder striped>
               <Table.Thead>
                 <Table.Tr>
                   <Table.Th>Zone</Table.Th>
@@ -228,6 +229,7 @@ export function ThresholdsCard({ orgId, uid, canEdit = true }: ThresholdsCardPro
                 ))}
               </Table.Tbody>
             </Table>
+</Table.ScrollContainer>
           </div>
         )}
       </Stack>

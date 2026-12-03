@@ -25,6 +25,7 @@ import { CoachInfoList } from "../../components/profile/CoachInfoList";
 import { ApiError, apiFetch } from "../../lib/api";
 import { LEVELS, ROLE_LABELS, SPORTS, computeAge } from "../../lib/constants";
 import type { CoachSportEntry } from "../../types";
+import { confirmAction } from "../../components/ui/confirm";
 
 export function MyProfilePage() {
   const { me, activeMembership, setActiveOrgId, refreshMe } = useAuth();
@@ -351,7 +352,9 @@ export function MyProfilePage() {
                   <Button
                     variant="subtle"
                     color="red"
-                    onClick={() => revokeMutation.mutate()}
+                    onClick={() =>
+ confirmAction({ title: "Retirer le consentement santé", message: "Vos données de santé seront effacées définitivement.", confirmLabel: "Retirer et effacer", onConfirm: () => revokeMutation.mutate() })
+}
                     loading={revokeMutation.isPending}
                   >
                     Retirer mon consentement et effacer ces données
@@ -456,7 +459,7 @@ export function MyProfilePage() {
                         }
                       />
                       {coachSports.length > 1 && (
-                        <ActionIcon
+                        <ActionIcon aria-label="Retirer ce sport"
                           color="red"
                           variant="subtle"
                           onClick={() =>

@@ -129,3 +129,66 @@ body {
   background-color: var(--vl-cyan);
 }
 
+
+.vl-user-trigger {
+  padding: 4px 8px;
+  border-radius: 10px;
+  transition: background-color 150ms ease;
+}
+.vl-user-trigger:hover,
+.vl-user-trigger:focus-visible {
+  background-color: rgba(238, 242, 246, 0.08);
+}
+
+/* Accessibilité : lien d'évitement, focus visible, mouvement réduit */
+.vl-skip {
+  position: absolute;
+  left: 8px;
+  top: -48px;
+  z-index: 1000;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--vl-cyan);
+  color: #04202e;
+  font-weight: 600;
+  transition: top 120ms ease;
+}
+.vl-skip:focus {
+  top: 8px;
+}
+:focus-visible {
+  outline: 2px solid var(--vl-cyan);
+  outline-offset: 2px;
+}
+
+/* Cartes et lignes : retour visuel au survol */
+.mantine-Card-root,
+.mantine-Paper-root {
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+.mantine-Table-tr[data-hover]:hover,
+.mantine-Table-tbody .mantine-Table-tr {
+  transition: background-color 120ms ease;
+}
+
+/* Modales en plein écran sur téléphone */
+@media (max-width: 36em) {
+  .mantine-Modal-inner {
+    padding: 0 !important;
+    align-items: stretch !important;
+  }
+  .mantine-Modal-content {
+    min-height: 100dvh;
+    max-width: 100% !important;
+    border-radius: 0 !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

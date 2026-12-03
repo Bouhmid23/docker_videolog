@@ -8,7 +8,6 @@ import {
   Modal,
   Select,
   Stack,
-  Table,
   Text,
   TextInput,
   Title,
@@ -22,6 +21,9 @@ import { useAuth } from "../../auth/AuthProvider";
 import { ApiError, apiFetch } from "../../lib/api";
 import { SPORTS, formatSportLabel } from "../../lib/constants";
 import type { ActivitySummary, OrgMember } from "../../types";
+import { ListSkeleton } from "../../components/ui/Skeletons";
+import { DataTable } from "../../components/ui/DataTable";
+import type { ColumnDef } from "@tanstack/react-table";
 
 function formatDuration(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
@@ -125,6 +127,78 @@ export function ActivitiesPage() {
 
   const items = data?.items ?? [];
 
+  const allColumns: ColumnDef<ActivitySummary, unknown>[] = [
+    {
+      id: "date",
+      header: "Date",
+      accessorFn: (a) => a.start_time,
+      cell: ({ row }) => (
+        <Text size="xs">{new Date(row.original.start_time).toLocaleDateString("fr-FR")}</Text>
+      ),
+    },
+    { id: "title", header: "Séance", accessorFn: (a) => a.title, cell: ({ row }) => <Text fw={600} size="sm">{row.original.title}</Text> },
+    {
+      id: "athlete",
+      header: "Athlète",
+      accessorFn: (a) => a.athlete_name || a.uid,
+      cell: ({ row }) => <Text size="xs">{row.original.athlete_name || row.original.uid}</Text>,
+    },
+    {
+      id: "sport",
+      header: "Sport",
+      accessorFn: (a) => formatSportLabel(a.sport),
+      cell: ({ row }) => (
+        <Badge size="xs" variant="light" color="cyan">
+          {formatSportLabel(row.original.sport)}
+        </Badge>
+      ),
+    },
+    { id: "duration", header: "Durée", accessorFn: (a) => a.duration_s, cell: ({ row }) => formatDuration(row.original.duration_s) },
+    {
+      id: "distance",
+      header: "Distance",
+      accessorFn: (a) => a.distance_m,
+      cell: ({ row }) => (row.original.distance_m > 0 ? `${(row.original.distance_m / 1000).toFixed(1)} km` : "—"),
+    },
+    {
+      id: "effort",
+      header: "NP / FC moy",
+      accessorFn: (a) => a.metrics?.normalized_power ?? a.metrics?.avg_hr ?? 0,
+      cell: ({ row }) => {
+        const m = row.original.metrics;
+        return m?.normalized_power
+          ? `${Math.round(m.normalized_power)} W`
+          : m?.avg_hr
+            ? `${Math.round(m.avg_hr)} bpm`
+            : "—";
+      },
+    },
+    {
+      id: "tss",
+      header: "TSS",
+      accessorFn: (a) => a.metrics?.tss ?? -1,
+      cell: ({ row }) =>
+        row.original.metrics?.tss != null ? (
+          <Badge size="sm" color="grape">
+            {Math.round(row.original.metrics.tss)}
+          </Badge>
+        ) : (
+          "—"
+        ),
+    },
+    {
+      id: "source",
+      header: "Source",
+      accessorFn: (a) => a.source,
+      cell: ({ row }) => (
+        <Badge size="xs" variant="outline" color="gray">
+          {row.original.source}
+        </Badge>
+      ),
+    },
+  ];
+  const columns = allColumns.filter((c) => isStaff || c.id !== "athlete");
+
   return (
     <Stack gap="md">
       <Group justify="space-between" align="center" wrap="wrap">
@@ -162,83 +236,20 @@ export function ActivitiesPage() {
 
       <Card withBorder radius="md" p={0}>
         {isLoading ? (
-          <Text p="md" c="dimmed">
-            Chargement des activités...
-          </Text>
+          <ListSkeleton />
         ) : items.length === 0 ? (
           <Text p="lg" c="dimmed" style={{ textAlign: "center" }}>
             Aucune activité enregistrée. Importez un fichier .fit, .gpx ou .tcx
             pour démarrer l&apos;analyse.
           </Text>
         ) : (
-          <Table striped highlightOnHover>
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th>Date</Table.Th>
-                <Table.Th>Séance</Table.Th>
-                {isStaff && <Table.Th>Athlète</Table.Th>}
-                <Table.Th>Sport</Table.Th>
-                <Table.Th>Durée</Table.Th>
-                <Table.Th>Distance</Table.Th>
-                <Table.Th>NP / FC moy</Table.Th>
-                <Table.Th>TSS</Table.Th>
-                <Table.Th>Source</Table.Th>
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {items.map((a) => (
-                <Table.Tr
-                  key={a.id}
-                  style={{ cursor: "pointer" }}
-                  onClick={() => navigate(`/app/activities/${a.id}`)}
-                >
-                  <Table.Td>
-                    <Text size="xs">
-                      {new Date(a.start_time).toLocaleDateString("fr-FR")}
-                    </Text>
-                  </Table.Td>
-                  <Table.Td fw={600}>{a.title}</Table.Td>
-                  {isStaff && (
-                    <Table.Td>
-                      <Text size="xs">{a.athlete_name || a.uid}</Text>
-                    </Table.Td>
-                  )}
-                  <Table.Td>
-                    <Badge size="xs" variant="light" color="cyan">
-                      {formatSportLabel(a.sport)}
-                    </Badge>
-                  </Table.Td>
-                  <Table.Td>{formatDuration(a.duration_s)}</Table.Td>
-                  <Table.Td>
-                    {a.distance_m > 0
-                      ? `${(a.distance_m / 1000).toFixed(1)} km`
-                      : "—"}
-                  </Table.Td>
-                  <Table.Td>
-                    {a.metrics?.normalized_power
-                      ? `${Math.round(a.metrics.normalized_power)} W`
-                      : a.metrics?.avg_hr
-                      ? `${Math.round(a.metrics.avg_hr)} bpm`
-                      : "—"}
-                  </Table.Td>
-                  <Table.Td>
-                    {a.metrics?.tss != null ? (
-                      <Badge size="sm" color="grape">
-                        {Math.round(a.metrics.tss)}
-                      </Badge>
-                    ) : (
-                      "—"
-                    )}
-                  </Table.Td>
-                  <Table.Td>
-                    <Badge size="xs" variant="outline" color="gray">
-                      {a.source}
-                    </Badge>
-                  </Table.Td>
-                </Table.Tr>
-              ))}
-            </Table.Tbody>
-          </Table>
+          <DataTable
+            data={items}
+            columns={columns}
+            searchPlaceholder="Rechercher une activité"
+            initialSorting={[{ id: "date", desc: true }]}
+            onRowClick={(a) => navigate(`/app/activities/${a.id}`)}
+          />
         )}
       </Card>
 

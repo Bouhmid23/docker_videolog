@@ -3,6 +3,7 @@ import "@mantine/notifications/styles.css";
 import "./styles/videolog.css";
 import { Suspense, lazy } from "react";
 import { Center, Loader, MantineProvider } from "@mantine/core";
+import { ModalsProvider } from "@mantine/modals";
 import { Notifications } from "@mantine/notifications";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Navigate, Route, Routes, useSearchParams } from "react-router-dom";
@@ -77,6 +78,7 @@ export default function App() {
   return (
     <MantineProvider theme={videologTheme} defaultColorScheme="dark">
       <Notifications position="top-right" />
+      <ModalsProvider modalProps={{ centered: true, fullScreen: false }}>
       <QueryClientProvider client={queryClient}>
         <BrowserRouter>
           <AuthProvider>
@@ -180,6 +182,7 @@ export default function App() {
           </AuthProvider>
         </BrowserRouter>
       </QueryClientProvider>
+      </ModalsProvider>
     </MantineProvider>
   );
 }

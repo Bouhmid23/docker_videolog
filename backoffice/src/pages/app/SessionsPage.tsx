@@ -6,7 +6,6 @@ import {
   CopyButton,
   Group,
   Modal,
-  MultiSelect,
   Paper,
   Select,
   Stack,
@@ -23,6 +22,7 @@ import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../auth/AuthProvider";
 import { ApiError, apiFetch } from "../../lib/api";
 import type { GroupItem, OrgMember, SessionItem } from "../../types";
+import { MultiSelect } from "../../components/ui/MultiSelect";
 
 export function SessionsPage() {
   const navigate = useNavigate();
@@ -105,7 +105,8 @@ export function SessionsPage() {
 
       <Paper withBorder radius="md" p="md">
         {sessionsData?.sessions.length ? (
-          <Table striped highlightOnHover>
+          <Table.ScrollContainer minWidth={640}>
+<Table striped highlightOnHover>
             <Table.Thead>
               <Table.Tr>
                 <Table.Th>Titre</Table.Th>
@@ -130,7 +131,7 @@ export function SessionsPage() {
                       </Text>
                       <CopyButton value={s.room_name}>
                         {({ copied, copy }) => (
-                          <ActionIcon
+                          <ActionIcon aria-label="Copier le nom de la room"
                             size="sm"
                             variant="subtle"
                             color={copied ? "teal" : "gray"}
@@ -192,6 +193,7 @@ export function SessionsPage() {
               ))}
             </Table.Tbody>
           </Table>
+</Table.ScrollContainer>
         ) : (
           <Text size="sm" c="dimmed">
             Aucune session disponible.

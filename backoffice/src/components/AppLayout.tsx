@@ -11,13 +11,18 @@ import {
   NavLink,
   Popover,
   ScrollArea,
-  Select,
+  Avatar,
+  Menu,
   Text,
   Button,
   Stack,
   Divider,
+  UnstyledButton,
+  Breadcrumbs,
+  Anchor,
 } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
+import { useEffect } from "react";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -34,6 +39,8 @@ import {
   Settings,
   UserCircle,
   LogOut,
+  Check,
+  ChevronDown,
 } from "lucide-react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthProvider";
@@ -115,6 +122,14 @@ export function AppLayout() {
   const unreadNotifs = notifsData?.unread_count ?? 0;
 
   const role = activeMembership?.role ?? "athlete";
+  const userName = me?.user?.first_name
+    ? `${me.user.first_name} ${me.user.last_name ?? ""}`.trim()
+    : (me?.email ?? "Compte");
+  const userInitials = (
+    me?.user?.first_name
+      ? `${me.user.first_name[0] ?? ""}${me.user.last_name?.[0] ?? ""}`
+      : (me?.email?.[0] ?? "?")
+  ).toUpperCase();
   const org = activeMembership?.organization;
   const isStaff = role === "owner" || role === "admin" || role === "coach";
   const isAdmin = role === "owner" || role === "admin";
@@ -148,8 +163,20 @@ export function AppLayout() {
     { label: "Plans", path: "/app/plans", icon: Layers, show: isStaff, badge: 0 },
     { label: "Performance", path: "/app/performance", icon: TrendingUp, show: true, badge: 0 },
     { label: "Organisation", path: "/app/settings", icon: Settings, show: isAdmin, badge: 0 },
-    { label: "Mon profil", path: "/app/profile", icon: UserCircle, show: true, badge: 0 },
   ];
+
+  const visibleNav = navItems.filter((i) => i.show);
+  const currentNav = [...visibleNav]
+    .sort((a, b) => b.path.length - a.path.length)
+    .find((i) => (i.path === "/app" ? location.pathname === "/app" : location.pathname.startsWith(i.path)));
+  const isDetail = Boolean(currentNav) && location.pathname.replace(/\/$/, "") !== currentNav?.path;
+
+  useEffect(() => {
+    const page = location.pathname.startsWith("/app/profile")
+      ? "Mon profil"
+      : currentNav?.label;
+    document.title = page ? `${page} — VideoLog` : "VideoLog";
+  }, [location.pathname, currentNav?.label]);
 
   const handleNav = (path: string) => {
     navigate(path);
@@ -157,6 +184,10 @@ export function AppLayout() {
   };
 
   return (
+    <>
+      <a href="#vl-main" className="vl-skip">
+        Aller au contenu
+      </a>
     <AppShell
       header={{ height: 60 }}
       navbar={{ width: 250, breakpoint: "sm", collapsed: { mobile: !opened } }}
@@ -172,19 +203,8 @@ export function AppLayout() {
                 VIDEOLOG
               </Text>
             </Group>
-            <Box
-              visibleFrom="xs"
-              style={{
-                borderLeft: "1px solid #232b35",
-                paddingLeft: 10,
-              }}
-            >
-              <Text size="xs" fw={600} c="#98a3b0" tt="uppercase" style={{ letterSpacing: "0.08em" }}>
-                Espace Club & Coach
-              </Text>
-            </Box>
             {org && (
-              <Badge variant="light" color="cyan">
+              <Badge variant="light" color="cyan" visibleFrom="xs">
                 {org.name}
               </Badge>
             )}
@@ -251,35 +271,66 @@ export function AppLayout() {
                 </Stack>
               </Popover.Dropdown>
             </Popover>
-            <Badge variant="outline" color="gray" style={{ borderColor: "#232b35", color: "#98a3b0" }}>
-              {ROLE_LABELS[role] ?? role}
-            </Badge>
-            <Text size="sm" c="#98a3b0" visibleFrom="sm">
-              {me?.user?.first_name
-                ? `${me.user.first_name} ${me.user.last_name ?? ""}`
-                : me?.email}
-            </Text>
+            <Menu width={260} position="bottom-end" shadow="md" withArrow>
+              <Menu.Target>
+                <UnstyledButton aria-label="Menu du compte" className="vl-user-trigger">
+                  <Group gap={8} wrap="nowrap">
+                    <Avatar size={32} radius="xl" color="cyan" variant="filled">
+                      {userInitials}
+                    </Avatar>
+                    <Text size="sm" c="#eef2f6" fw={500} visibleFrom="sm" maw={160} truncate>
+                      {userName}
+                    </Text>
+                    <ChevronDown size={14} color="#98a3b0" aria-hidden />
+                  </Group>
+                </UnstyledButton>
+              </Menu.Target>
+              <Menu.Dropdown>
+                <Box px="sm" py={8}>
+                  <Text size="sm" fw={600} truncate>
+                    {userName}
+                  </Text>
+                  {me?.email && (
+                    <Text size="xs" c="dimmed" truncate>
+                      {me.email}
+                    </Text>
+                  )}
+                  <Badge mt={6} size="sm" variant="outline" color="gray">
+                    {ROLE_LABELS[role] ?? role}
+                  </Badge>
+                </Box>
+                <Menu.Divider />
+                <Menu.Item leftSection={<UserCircle size={16} />} onClick={() => handleNav("/app/profile")}>
+                  Mon profil
+                </Menu.Item>
+                {me && me.memberships.length > 1 && (
+                  <>
+                    <Menu.Divider />
+                    <Menu.Label>Organisation active</Menu.Label>
+                    {me.memberships.map((m) => (
+                      <Menu.Item
+                        key={m.org_id}
+                        rightSection={
+                          m.org_id === activeMembership?.org_id ? <Check size={14} aria-hidden /> : null
+                        }
+                        onClick={() => setActiveOrgId(m.org_id)}
+                      >
+                        {m.organization?.name ?? m.org_id}
+                      </Menu.Item>
+                    ))}
+                  </>
+                )}
+                <Menu.Divider />
+                <Menu.Item color="red" leftSection={<LogOut size={16} />} onClick={logout}>
+                  Se déconnecter
+                </Menu.Item>
+              </Menu.Dropdown>
+            </Menu>
           </Group>
         </Group>
       </AppShell.Header>
 
       <AppShell.Navbar p="md" className="vl-navbar">
-        {me && me.memberships.length > 1 && (
-          <AppShell.Section mb="xs">
-            <Select
-              label="Organisation active"
-              size="xs"
-              value={activeMembership?.org_id ?? null}
-              onChange={(v) => v && setActiveOrgId(v)}
-              data={me.memberships.map((m) => ({
-                value: m.org_id,
-                label: m.organization?.name ?? m.org_id,
-              }))}
-            />
-            <Divider mt="xs" />
-          </AppShell.Section>
-        )}
-
         <AppShell.Section grow component={ScrollArea} mx="-md" px="md">
           <Stack gap={4}>
             {navItems
@@ -311,22 +362,17 @@ export function AppLayout() {
           </Stack>
         </AppShell.Section>
 
-        <AppShell.Section pt="xs">
-          <Divider mb="xs" />
-          <Button
-            fullWidth
-            variant="subtle"
-            color="red"
-            leftSection={<LogOut size={16} />}
-            onClick={logout}
-            justify="flex-start"
-          >
-            Déconnexion
-          </Button>
-        </AppShell.Section>
       </AppShell.Navbar>
 
-      <AppShell.Main bg="transparent">
+      <AppShell.Main bg="transparent" id="vl-main">
+        {isDetail && currentNav && (
+          <Breadcrumbs mb="sm" separator="›" aria-label="Fil d'Ariane">
+            <Anchor size="sm" c="dimmed" component="button" type="button" onClick={() => handleNav(currentNav.path)}>
+              {currentNav.label}
+            </Anchor>
+            <Text size="sm">Détail</Text>
+          </Breadcrumbs>
+        )}
         {pendingInvs.length > 0 && (
           <Stack gap="xs" mb="md">
             {pendingInvs.map((inv) => (
@@ -369,5 +415,6 @@ export function AppLayout() {
         <Outlet />
       </AppShell.Main>
     </AppShell>
+    </>
   );
 }

@@ -8,7 +8,6 @@ import {
   Divider,
   Group,
   Modal,
-  MultiSelect,
   Paper,
   SegmentedControl,
   Select,
@@ -33,6 +32,7 @@ import type {
   OrgMember,
   WellnessEntry,
 } from "../../types";
+import { MultiSelect } from "../../components/ui/MultiSelect";
 
 export function PerformancePage() {
   const { me, activeMembership } = useAuth();
@@ -315,7 +315,8 @@ export function PerformancePage() {
         {wellItems.length === 0 ? (
           <Text size="sm" c="dimmed">Aucune saisie de forme sur les 30 derniers jours.</Text>
         ) : (
-          <Table striped>
+          <Table.ScrollContainer minWidth={640}>
+<Table striped>
             <Table.Thead>
               <Table.Tr>
                 <Table.Th>Date</Table.Th>
@@ -339,6 +340,7 @@ export function PerformancePage() {
               ))}
             </Table.Tbody>
           </Table>
+</Table.ScrollContainer>
         )}
       </Card>
 
@@ -383,7 +385,8 @@ export function PerformancePage() {
               </Paper>
             </SimpleGrid>
 
-            <Table striped highlightOnHover>
+            <Table.ScrollContainer minWidth={640}>
+<Table striped highlightOnHover>
               <Table.Thead>
                 <Table.Tr>
                   <Table.Th>Athlète</Table.Th>
@@ -417,6 +420,7 @@ export function PerformancePage() {
                 ))}
               </Table.Tbody>
             </Table>
+</Table.ScrollContainer>
           </Stack>
         </Card>
       )}

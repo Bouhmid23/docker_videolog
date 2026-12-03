@@ -130,7 +130,8 @@ export function DashboardPage() {
           <Title order={4} mb="sm">
             Suivi charge & forme des athlètes
           </Title>
-          <Table striped highlightOnHover>
+          <Table.ScrollContainer minWidth={640}>
+<Table striped highlightOnHover>
             <Table.Thead>
               <Table.Tr>
                 <Table.Th>Athlète</Table.Th>
@@ -176,6 +177,7 @@ export function DashboardPage() {
               ))}
             </Table.Tbody>
           </Table>
+</Table.ScrollContainer>
         </Paper>
       )}
 
@@ -237,7 +239,8 @@ export function DashboardPage() {
           </Button>
         </Group>
         {sessionsData?.sessions.length ? (
-          <Table striped highlightOnHover>
+          <Table.ScrollContainer minWidth={640}>
+<Table striped highlightOnHover>
             <Table.Thead>
               <Table.Tr>
                 <Table.Th>Titre</Table.Th>
@@ -289,6 +292,7 @@ export function DashboardPage() {
               ))}
             </Table.Tbody>
           </Table>
+</Table.ScrollContainer>
         ) : (
           <Text size="sm" c="dimmed">
             Aucune session créée pour le moment.
