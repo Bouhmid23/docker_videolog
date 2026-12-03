@@ -332,6 +332,11 @@ class SessionIn(BaseModel):
         return s
 
 
+class SessionParticipantsIn(BaseModel):
+    add: list[str] = Field(default_factory=list, max_length=50)
+    remove: list[str] = Field(default_factory=list, max_length=50)
+
+
 class MarkerIn(BaseModel):
     pts_ms: float = Field(ge=0, description="Timestamp de synchronisation video en millisecondes")
     label: str = Field(min_length=1, max_length=120, description="Libelle du marqueur")

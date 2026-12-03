@@ -39,7 +39,7 @@ Le dépôt contient un `caddy/Caddyfile` (profil `proxy`) prévu à l'origine, *
 | `api.videolog.app` | API pour le mobile (`127.0.0.1:8001`) ; Basic Auth sur la racine, désactivée pour `/token`, `/health`, `/mobile/`, `/v1/`, `/rooms/` (fichier `/etc/nginx/.htpasswd-videolog`) |
 | `livekit.videolog.app` | signalisation LiveKit |
 | `s3.videolog.app` et `minio.videolog.app` | MinIO (`MINIO_PUBLIC_URL=https://s3.videolog.app`) |
-| `meet.videolog.app` | ancien POC de Bouhmid, **inutile** : à désactiver (site nginx `meet.videolog.app.conf`) |
+| `meet.videolog.app` | ancien POC de Bouhmid, **inutile** : site nginx désactivé le 3 décembre 2026 (lien retiré de `sites-enabled`, fichier conservé dans `sites-available`) ; le serveur Next.js qui écoutait sur le port 3001 tourne encore et peut être arrêté |
 | `vroom.videolog.app` | banc de test de l'avatar (dossier `/var/www/vroom`), hors périmètre de ce dépôt |
 
 Autres écarts avec le dépôt, constatés sur le VPS :

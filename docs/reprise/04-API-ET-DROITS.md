@@ -29,7 +29,7 @@ Côté portail, les mêmes règles masquent les pages (`RequireRole` dans `App.t
 | Invitations | `/v1/orgs/{org_id}/invitations`, `/v1/invitations/{token}`, `/v1/me/invitations` | créer, renvoyer, révoquer, aperçu public, accepter, refuser |
 | Demandes d'adhésion | `/v1/orgs/{org_id}/join-requests`, `/v1/me/join-requests` | créer (mobile), approuver, rejeter, annuler |
 | Annuaire | `/v1/directory/organizations`, `/v1/sports` | clubs et coachs publics pour le mobile |
-| Sessions live | `/v1/orgs/{org_id}/sessions` | créer, lire, `finish`, `telemetry`, `posture`, `alerts`, `markers` |
+| Sessions live | `/v1/orgs/{org_id}/sessions` | créer, lire, `PATCH /{room}/participants` (ajouter/retirer, organisateur toujours conservé, refusé si terminée), `finish`, `telemetry`, `posture`, `alerts`, `markers` |
 | Live (mobile et web) | `/token`, `/rooms/{room}/lobby`, `/mobile/rooms` | jeton LiveKit, salle d'attente, liste des rooms |
 | Enregistrement | `/mobile/rooms/{room}/recording/start|stop`, `/webhook/livekit` | pilotés par le mobile ; le web n'affiche qu'un indicateur en lecture seule |
 | Activités | `/v1/orgs/{org_id}/activities` | import `.fit/.gpx/.tcx`, liste, détail, flux, recalcul, partage, commentaires, `convert-live/{room}` |

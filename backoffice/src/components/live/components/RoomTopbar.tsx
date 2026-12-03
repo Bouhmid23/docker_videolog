@@ -63,9 +63,9 @@ export function RoomTopbar({
   return (
     <header className="topbar">
       <Link className="brand" to="/app/sessions">
-        <img src="/live/logo.png" alt="VideoLog OnAir" />
-        <span>VIDEOLOG ONAIR</span>
-        <em>Salon live</em>
+        <img src="/logo.png" alt="VideoLog" />
+        <span>VIDEOLOG</span>
+        <em>Séance live</em>
       </Link>
 
       {!connected && (

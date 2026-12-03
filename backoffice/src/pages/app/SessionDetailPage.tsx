@@ -485,7 +485,7 @@ export function SessionDetailPage() {
                 target="_blank"
                 rel="noreferrer"
               >
-                Rejoindre en direct (OnAir)
+                Rejoindre en direct
               </Button>
             )}
             {!session.finished && session.joinable !== false && canManageMarkers && (

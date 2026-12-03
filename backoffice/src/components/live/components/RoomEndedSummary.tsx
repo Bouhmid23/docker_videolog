@@ -1,8 +1,10 @@
 import { useState } from "react";
+import { Alert, Badge, Button, Container, Group, Paper, SimpleGrid, Stack, Table, Text, Title } from "@mantine/core";
 import { useNavigate } from "react-router-dom";
 import { apiFetch } from "../../../lib/api";
 import type { SessionEndedSnapshot } from "../codecs/sessionSummary";
 import { formatDurationHuman } from "../codecs/workoutUtils";
+import { confirmAction } from "../../ui/confirm";
 
 interface RoomEndedSummaryProps {
   summary: SessionEndedSnapshot;
@@ -45,133 +47,131 @@ export function RoomEndedSummary({ summary, isCoach }: RoomEndedSummaryProps) {
   };
 
   return (
-    <section id="roomEndedSummary" className="ended-summary-wrap">
-      <div className="lobby-card ended-summary-card">
-        <div className="ended-header">
-          <span className="ended-badge">Séance terminée</span>
-          <h2>{summary.title}</h2>
-          <p className="lobby-meta">
-            {[summary.orgName, summary.sport, summary.roomName]
-              .filter(Boolean)
-              .join(" · ")}
-          </p>
-        </div>
+    <Container size={860} py="xl" id="roomEndedSummary">
+      <Paper withBorder shadow="sm" radius="md" p="xl">
+        <Stack gap="lg">
+          <Stack gap={4} align="flex-start">
+            <Badge color="teal" variant="light" size="lg">
+              Séance terminée
+            </Badge>
+            <Title order={2}>{summary.title}</Title>
+            <Text size="sm" c="dimmed">
+              {[summary.orgName, summary.sport, summary.roomName].filter(Boolean).join(" · ")}
+            </Text>
+          </Stack>
 
-        <div className="ended-kpis">
-          <div className="ended-kpi">
-            <span className="ended-kpi-label">Durée</span>
-            <strong className="ended-kpi-val">
-              {formatDurationHuman(summary.durationS)}
-            </strong>
-          </div>
-          <div className="ended-kpi">
-            <span className="ended-kpi-label">Participants</span>
-            <strong className="ended-kpi-val">{summary.participants.length}</strong>
-          </div>
-          <div className="ended-kpi">
-            <span className="ended-kpi-label">Programme</span>
-            <strong className="ended-kpi-val ended-kpi-sm">
-              {workoutStatusText}
-            </strong>
-          </div>
-          <div className="ended-kpi">
-            <span className="ended-kpi-label">Enregistrement &amp; Repères</span>
-            <strong className="ended-kpi-val ended-kpi-sm">
-              {summary.hadRecording ? "Vidéo capturée" : "Sans vidéo"}
-              {summary.markersCount > 0 ? ` · ${summary.markersCount} repère(s)` : ""}
-            </strong>
-          </div>
-        </div>
+          <SimpleGrid cols={{ base: 1, xs: 2, md: 4 }} spacing="sm">
+            <Kpi label="Durée" value={formatDurationHuman(summary.durationS)} />
+            <Kpi label="Participants" value={String(summary.participants.length)} />
+            <Kpi label="Programme" value={workoutStatusText} small />
+            <Kpi
+              label="Enregistrement & repères"
+              value={`${summary.hadRecording ? "Vidéo capturée" : "Sans vidéo"}${
+                summary.markersCount > 0 ? ` · ${summary.markersCount} repère(s)` : ""
+              }`}
+              small
+            />
+          </SimpleGrid>
 
-        {summary.participants.length > 0 && (
-          <div className="lobby-section">
-            <div className="lobby-label">Participants présents</div>
-            <ul className="lobby-participants">
-              {summary.participants.map((p) => (
-                <li key={p.identity}>
-                  <span>
+          {summary.participants.length > 0 && (
+            <Stack gap="xs">
+              <Text fw={600}>Participants présents</Text>
+              <Group gap="xs">
+                {summary.participants.map((p) => (
+                  <Badge key={p.identity} variant="light" color="cyan" size="lg" tt="none">
                     {p.name}
-                    <small className="ended-role-tag"> ({p.role || "participant"})</small>
-                  </span>
-                  <span className="p-state on">Présent</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-
-        {summary.telemetryRows.length > 0 && (
-          <div className="lobby-section">
-            <div className="lobby-label">Récapitulatif télémétrie</div>
-            <div className="ended-table-wrap">
-              <table className="ended-table">
-                <thead>
-                  <tr>
-                    <th>Athlète</th>
-                    <th>FC moy / max</th>
-                    <th>Vitesse max</th>
-                    <th>Puissance moy</th>
-                    <th>Paquets</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {summary.telemetryRows.map((row) => (
-                    <tr key={row.identity}>
-                      <td>{row.name}</td>
-                      <td>
-                        {row.hrAvg !== null ? `${row.hrAvg} / ${row.hrMax} bpm` : "—"}
-                      </td>
-                      <td>{row.speedMax !== null ? `${row.speedMax} km/h` : "—"}</td>
-                      <td>{row.powerAvg !== null ? `${row.powerAvg} W` : "—"}</td>
-                      <td>{row.samples}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {finishError && <div className="ended-error">{finishError}</div>}
-
-        <div className="ended-actions">
-          <button
-            id="endedHomeBtn"
-            className="wb-start-btn"
-            type="button"
-            onClick={() => navigate("/app")}
-          >
-            Retour à l'accueil
-          </button>
-
-          {summary.orgId && (
-            <button
-              className="secondary"
-              type="button"
-              onClick={() =>
-                navigate(`/app/sessions/${encodeURIComponent(summary.roomName)}`)
-              }
-            >
-              Voir la fiche séance
-            </button>
+                    {p.role ? ` · ${p.role}` : ""}
+                  </Badge>
+                ))}
+              </Group>
+            </Stack>
           )}
 
-          {isCoach && summary.orgId && (
-            <button
-              className="secondary"
-              type="button"
-              disabled={finishing || finishedServer}
-              onClick={() => void handleCloseServerSession()}
-            >
-              {finishedServer
-                ? "Séance clôturée"
-                : finishing
-                  ? "Clôture..."
-                  : "Clôturer définitivement"}
-            </button>
+          {summary.telemetryRows.length > 0 && (
+            <Stack gap="xs">
+              <Text fw={600}>Récapitulatif télémétrie</Text>
+              <Table.ScrollContainer minWidth={520}>
+                <Table striped withTableBorder>
+                  <Table.Thead>
+                    <Table.Tr>
+                      <Table.Th>Athlète</Table.Th>
+                      <Table.Th>FC moy / max</Table.Th>
+                      <Table.Th>Vitesse max</Table.Th>
+                      <Table.Th>Puissance moy</Table.Th>
+                      <Table.Th>Paquets</Table.Th>
+                    </Table.Tr>
+                  </Table.Thead>
+                  <Table.Tbody>
+                    {summary.telemetryRows.map((row) => (
+                      <Table.Tr key={row.identity}>
+                        <Table.Td>{row.name}</Table.Td>
+                        <Table.Td>{row.hrAvg !== null ? `${row.hrAvg} / ${row.hrMax} bpm` : "—"}</Table.Td>
+                        <Table.Td>{row.speedMax !== null ? `${row.speedMax} km/h` : "—"}</Table.Td>
+                        <Table.Td>{row.powerAvg !== null ? `${row.powerAvg} W` : "—"}</Table.Td>
+                        <Table.Td>{row.samples}</Table.Td>
+                      </Table.Tr>
+                    ))}
+                  </Table.Tbody>
+                </Table>
+              </Table.ScrollContainer>
+            </Stack>
           )}
-        </div>
-      </div>
-    </section>
+
+          {finishError && (
+            <Alert color="red" variant="light">
+              {finishError}
+            </Alert>
+          )}
+          {finishedServer && (
+            <Alert color="teal" variant="light">
+              Session clôturée : plus personne ne peut la rejoindre, elle est convertie en activités.
+            </Alert>
+          )}
+
+          <Group>
+            <Button onClick={() => navigate("/app")}>Retour à l'accueil</Button>
+            {summary.orgId && (
+              <Button
+                variant="default"
+                onClick={() => navigate(`/app/sessions/${encodeURIComponent(summary.roomName)}`)}
+              >
+                Voir la fiche séance
+              </Button>
+            )}
+            {isCoach && summary.orgId && !finishedServer && (
+              <Button
+                variant="light"
+                color="red"
+                loading={finishing}
+                onClick={() =>
+                  confirmAction({
+                    title: "Clôturer la session",
+                    message:
+                      "La session est fermée pour tous : plus personne ne peut la rejoindre et elle est convertie en activités. Cette action est définitive.",
+                    confirmLabel: "Clôturer la session",
+                    onConfirm: () => void handleCloseServerSession(),
+                  })
+                }
+              >
+                Clôturer la session
+              </Button>
+            )}
+          </Group>
+        </Stack>
+      </Paper>
+    </Container>
+  );
+}
+
+function Kpi({ label, value, small = false }: { label: string; value: string; small?: boolean }) {
+  return (
+    <Paper withBorder radius="md" p="md">
+      <Text size="xs" c="dimmed" tt="uppercase" fw={600}>
+        {label}
+      </Text>
+      <Text className="vl-kpi" fz={small ? 16 : 26} fw={700} mt={4}>
+        {value}
+      </Text>
+    </Paper>
   );
 }

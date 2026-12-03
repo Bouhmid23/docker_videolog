@@ -28,7 +28,7 @@ from db import (
     sess,
     users_col,
 )
-from models import MarkerIn, SessionIn
+from models import MarkerIn, SessionIn, SessionParticipantsIn
 
 log = logging.getLogger(__name__)
 
@@ -366,6 +366,40 @@ async def get_session_detail(
         "participants": participants,
         "recordings": recordings,
     }
+
+
+@router.patch("/{room_name}/participants")
+async def update_session_participants(
+    org_id: str,
+    room_name: str,
+    body: SessionParticipantsIn,
+    ctx: OrgContext = Depends(require_org_role("owner", "admin", "coach")),
+):
+    """Ajoute ou retire des participants d'une session non terminée (l'organisateur reste toujours)."""
+    session = await _get_authorized_session(org_id, room_name, ctx)
+    if session.get("finished"):
+        raise HTTPException(status_code=409, detail="Cette session est terminée.")
+    owner_uid = session.get("owner_uid")
+    if ctx.role == "coach" and owner_uid != ctx.account.uid:
+        raise HTTPException(status_code=403, detail="Seul l'organisateur peut modifier les participants.")
+
+    current = set(session.get("participant_uids") or [])
+    to_add = set(body.add) - current
+    if to_add:
+        valid = await memberships_col.find(
+            {"org_id": org_id, "uid": {"$in": list(to_add)}, "status": "active"}
+        ).to_list(length=200)
+        if len({m["uid"] for m in valid}) != len(to_add):
+            raise HTTPException(
+                status_code=422,
+                detail="Certains participants ne sont pas membres actifs de l'organisation.",
+            )
+    updated = (current | to_add) - (set(body.remove) - {owner_uid})
+    await rooms.update_one(
+        {"room_name": room_name, "org_id": org_id},
+        {"$set": {"participant_uids": sorted(updated), "updated_at": datetime.now(UTC)}},
+    )
+    return {"room_name": room_name, "participant_uids": sorted(updated)}
 
 
 @router.post("/{room_name}/finish")
