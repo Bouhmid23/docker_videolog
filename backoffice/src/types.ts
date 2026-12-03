@@ -648,6 +648,11 @@ export interface CoachOverviewRow {
   latest_wellness?: WellnessEntry | null;
   missed_workouts_7d: number;
   flags: string[];
+  activities_7d?: number;
+  planned_7d?: number;
+  last_activity_at?: string | null;
+  has_thresholds?: boolean;
+  ctl_trend?: number[];
 }
 
 export interface MeanMaxAggregate {

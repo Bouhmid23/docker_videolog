@@ -2,17 +2,24 @@ import {
   Badge,
   Button,
   Card,
-  Grid,
   Group,
   Paper,
   Stack,
   Table,
   Text,
   Title,
+  Tooltip,
 } from "@mantine/core";
+import { CircleHelp } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../auth/AuthProvider";
+import { TrendLine } from "../../components/dashboard/TrendLine";
+import {
+  formatLastActivity,
+  getAthleteStatus,
+  sortByPriority,
+} from "../../components/dashboard/athleteStatus";
 import { CoachInfoList } from "../../components/profile/CoachInfoList";
 import { apiFetch } from "../../lib/api";
 import type {
@@ -23,12 +30,20 @@ import type {
   SessionItem,
 } from "../../types";
 
-const FLAG_META: Record<string, { label: string; color: string }> = {
-  overload: { label: "Surcharge (TSB < -25)", color: "red" },
-  high_ramp: { label: "Montée rapide", color: "orange" },
-  high_fatigue: { label: "Fatigue élevée", color: "yellow" },
-  missed_workouts: { label: "Séances manquées", color: "grape" },
-};
+function Help({ text }: { text: string }) {
+  return (
+    <Tooltip label={text} multiline w={260} withArrow events={{ hover: true, focus: true, touch: true }}>
+      <span
+        tabIndex={0}
+        role="img"
+        aria-label={text}
+        style={{ display: "inline-flex", verticalAlign: "middle", marginLeft: 4, cursor: "help", color: "#98a3b0" }}
+      >
+        <CircleHelp size={14} aria-hidden />
+      </span>
+    </Tooltip>
+  );
+}
 
 export function DashboardPage() {
   const { activeMembership } = useAuth();
@@ -76,6 +91,17 @@ export function DashboardPage() {
     enabled: Boolean(orgId),
   });
 
+  const { data: requestsData } = useQuery({
+    queryKey: ["join-requests-pending", orgId],
+    queryFn: () =>
+      apiFetch<{ pending_count: number }>(`/v1/orgs/${orgId}/join-requests?status=pending`),
+    enabled: Boolean(orgId && isStaff),
+  });
+  const pendingRequests = requestsData?.pending_count ?? 0;
+  const liveSessions = (sessionsData?.sessions ?? []).filter(
+    (x) => !x.finished && x.joinable !== false
+  );
+
   const athletesCount =
     membersData?.members.filter((m) => m.role === "athlete").length ?? 0;
   const pendingInvites =
@@ -85,100 +111,173 @@ export function DashboardPage() {
     <Stack gap="lg">
       <Title order={2}>Tableau de bord</Title>
 
-      <Grid>
-        {isStaff && (
-          <>
-            <Grid.Col span={{ base: 12, sm: 4 }}>
-              <Card withBorder radius="md" p="md" className="vl-card">
-                <Text size="xs" c="#98a3b0" tt="uppercase" fw={700} style={{ letterSpacing: "0.08em" }}>
-                  Membres actifs
-                </Text>
-                <Text className="vl-kpi" fz={34} fw={700} mt={4} c="#18abf8">
-                  {membersData?.count ?? 0}
-                </Text>
-                <Text size="xs" c="#98a3b0">
-                  dont {athletesCount} athlète(s)
-                </Text>
-              </Card>
-            </Grid.Col>
-            <Grid.Col span={{ base: 12, sm: 4 }}>
-              <Card withBorder radius="md" p="md" className="vl-card">
-                <Text size="xs" c="#98a3b0" tt="uppercase" fw={700} style={{ letterSpacing: "0.08em" }}>
-                  Invitations en attente
-                </Text>
-                <Text className="vl-kpi" fz={34} fw={700} mt={4} c="#eef2f6">
-                  {pendingInvites}
-                </Text>
-              </Card>
-            </Grid.Col>
-          </>
-        )}
-        <Grid.Col span={{ base: 12, sm: isStaff ? 4 : 12 }}>
-          <Card withBorder radius="md" p="md" className="vl-card">
-            <Text size="xs" c="#98a3b0" tt="uppercase" fw={700} style={{ letterSpacing: "0.08em" }}>
-              Sessions
-            </Text>
-            <Text className="vl-kpi" fz={34} fw={700} mt={4} c="#3ddc97">
-              {sessionsData?.count ?? 0}
-            </Text>
-          </Card>
-        </Grid.Col>
-      </Grid>
-
-      {isStaff && (overviewData?.athletes?.length ?? 0) > 0 && (
+      {isStaff && (pendingRequests > 0 || pendingInvites > 0 || liveSessions.length > 0) && (
         <Paper withBorder radius="md" p="md">
           <Title order={4} mb="sm">
-            Suivi charge & forme des athlètes
+            À traiter
           </Title>
-          <Table.ScrollContainer minWidth={640}>
-<Table striped highlightOnHover>
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th>Athlète</Table.Th>
-                <Table.Th>Forme</Table.Th>
-                <Table.Th>Fatigue</Table.Th>
-                <Table.Th>Fraîcheur</Table.Th>
-                <Table.Th>Effort 7j</Table.Th>
-                <Table.Th>Alertes</Table.Th>
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {overviewData!.athletes.map((a) => (
-                <Table.Tr
-                  key={a.uid}
-                  style={{ cursor: "pointer" }}
-                  onClick={() => navigate(`/app/athletes/${a.uid}`)}
+          <Stack gap="xs">
+            {pendingRequests > 0 && (
+              <Group justify="space-between">
+                <Text size="sm">
+                  <strong>{pendingRequests}</strong> demande{pendingRequests > 1 ? "s" : ""} d&apos;adhésion en attente
+                </Text>
+                <Button size="compact-sm" variant="light" onClick={() => navigate("/app/invitations?tab=requests")}>
+                  Traiter
+                </Button>
+              </Group>
+            )}
+            {pendingInvites > 0 && (
+              <Group justify="space-between">
+                <Text size="sm">
+                  <strong>{pendingInvites}</strong> invitation{pendingInvites > 1 ? "s" : ""} envoyée{pendingInvites > 1 ? "s" : ""}, pas encore acceptée{pendingInvites > 1 ? "s" : ""}
+                </Text>
+                <Button size="compact-sm" variant="subtle" onClick={() => navigate("/app/invitations")}>
+                  Voir
+                </Button>
+              </Group>
+            )}
+            {liveSessions.slice(0, 3).map((x) => (
+              <Group key={x.room_name} justify="space-between">
+                <Text size="sm">
+                  Session <strong>{x.title || x.room_name}</strong> {x.recording ? "(enregistrement en cours)" : "ouverte"}
+                </Text>
+                <Button
+                  size="compact-sm"
+                  variant="light"
+                  color="cyan"
+                  onClick={() => navigate(`/app/live/${encodeURIComponent(x.room_name)}`)}
                 >
-                  <Table.Td fw={600}>{a.name}</Table.Td>
-                  <Table.Td>{a.ctl.toFixed(1)}</Table.Td>
-                  <Table.Td>{a.atl.toFixed(1)}</Table.Td>
-                  <Table.Td c={a.tsb < -25 ? "red" : a.tsb >= 0 ? "teal" : undefined}>
-                    {a.tsb.toFixed(1)}
-                  </Table.Td>
-                  <Table.Td>{Math.round(a.tss_7d)}</Table.Td>
-                  <Table.Td>
-                    <Group gap={4}>
-                      {a.flags.length === 0 ? (
-                        <Badge size="xs" color="teal" variant="light">OK</Badge>
-                      ) : (
-                        a.flags.map((f) => (
-                          <Badge
-                            key={f}
-                            size="xs"
-                            color={FLAG_META[f]?.color ?? "gray"}
-                          >
-                            {FLAG_META[f]?.label ?? f}
-                          </Badge>
-                        ))
-                      )}
-                    </Group>
-                  </Table.Td>
-                </Table.Tr>
-              ))}
-            </Table.Tbody>
-          </Table>
-</Table.ScrollContainer>
+                  Rejoindre
+                </Button>
+              </Group>
+            ))}
+          </Stack>
         </Paper>
+      )}
+
+      {isStaff && (
+        <Paper withBorder radius="md" p="md">
+          <Title order={4} mb={4}>
+            Suivi des athlètes
+          </Title>
+          <Text size="xs" c="dimmed" mb="sm">
+            Les athlètes à surveiller sont en premier. Cliquez sur une ligne pour voir sa fiche.
+          </Text>
+          {(overviewData?.athletes?.length ?? 0) === 0 ? (
+            <Text size="sm" c="dimmed">
+              Aucun athlète pour le moment. Invitez-en un depuis « Invitations ».
+            </Text>
+          ) : (
+            <Table.ScrollContainer minWidth={720}>
+              <Table striped highlightOnHover>
+                <Table.Thead>
+                  <Table.Tr>
+                    <Table.Th>Athlète</Table.Th>
+                    <Table.Th>
+                      État
+                      <Help text="Résumé de la charge d'entraînement récente : fatigué ou non, séances manquées, signalements de l'athlète. Survolez un état pour voir le détail." />
+                    </Table.Th>
+                    <Table.Th>Dernière séance</Table.Th>
+                    <Table.Th>
+                      Cette semaine
+                      <Help text="Séances réalisées sur les 7 derniers jours, comparées aux séances prévues au calendrier." />
+                    </Table.Th>
+                    <Table.Th>
+                      Condition physique
+                      <Help text="Évolution sur 14 jours de sa condition physique : elle monte avec un entraînement régulier et baisse après des semaines sans séances." />
+                    </Table.Th>
+                  </Table.Tr>
+                </Table.Thead>
+                <Table.Tbody>
+                  {sortByPriority(overviewData!.athletes).map((a) => {
+                    const st = getAthleteStatus(a);
+                    const done = a.activities_7d ?? 0;
+                    const planned = a.planned_7d ?? 0;
+                    return (
+                      <Table.Tr
+                        key={a.uid}
+                        style={{ cursor: "pointer" }}
+                        onClick={() => navigate(`/app/athletes/${a.uid}`)}
+                      >
+                        <Table.Td fw={600}>{a.name}</Table.Td>
+                        <Table.Td>
+                          <Tooltip
+                            multiline
+                            w={280}
+                            withArrow
+                            label={
+                              <div>
+                                {st.reasons.map((r) => (
+                                  <div key={r}>{r}</div>
+                                ))}
+                                <div style={{ marginTop: 6, opacity: 0.8 }}>
+                                  Condition {a.ctl.toFixed(0)} · Fatigue {a.atl.toFixed(0)} · Forme du jour{" "}
+                                  {a.tsb.toFixed(0)}
+                                </div>
+                              </div>
+                            }
+                          >
+                            <Group gap={6} wrap="nowrap">
+                              <Badge color={st.color} variant="light">
+                                {st.label}
+                              </Badge>
+                              {a.has_thresholds === false && st.kind !== "no_data" && (
+                                <Badge color="gray" variant="outline" size="xs">
+                                  Seuils manquants
+                                </Badge>
+                              )}
+                            </Group>
+                          </Tooltip>
+                        </Table.Td>
+                        <Table.Td>
+                          <Text size="sm">{formatLastActivity(a.last_activity_at)}</Text>
+                        </Table.Td>
+                        <Table.Td>
+                          <Text size="sm">
+                            {done} faite{done > 1 ? "s" : ""}
+                            {planned > 0 ? ` sur ${planned} prévue${planned > 1 ? "s" : ""}` : ""}
+                          </Text>
+                        </Table.Td>
+                        <Table.Td>
+                          <TrendLine values={a.ctl_trend ?? []} />
+                        </Table.Td>
+                      </Table.Tr>
+                    );
+                  })}
+                </Table.Tbody>
+              </Table>
+            </Table.ScrollContainer>
+          )}
+          {overviewData?.athletes.some((x) => x.has_thresholds === false) && (
+            <Text size="xs" c="dimmed" mt="sm">
+              « Seuils manquants » : sans seuils renseignés (puissance, allure, fréquence cardiaque), l&apos;estimation de
+              l&apos;effort est peu fiable. Renseignez-les sur la fiche de l&apos;athlète.
+            </Text>
+          )}
+        </Paper>
+      )}
+
+      {isStaff ? (
+        <Group gap="xl" px="xs">
+          <Text size="sm" c="dimmed">
+            <strong style={{ color: "#eef2f6" }}>{membersData?.count ?? 0}</strong> membres
+            {" "}(dont {athletesCount} athlète{athletesCount > 1 ? "s" : ""})
+          </Text>
+          <Text size="sm" c="dimmed">
+            <strong style={{ color: "#eef2f6" }}>{sessionsData?.count ?? 0}</strong> session
+            {(sessionsData?.count ?? 0) > 1 ? "s" : ""}
+          </Text>
+        </Group>
+      ) : (
+        <Card withBorder radius="md" p="md" className="vl-card">
+          <Text size="xs" c="#98a3b0" tt="uppercase" fw={700} style={{ letterSpacing: "0.08em" }}>
+            Sessions
+          </Text>
+          <Text className="vl-kpi" fz={34} fw={700} mt={4} c="#3ddc97">
+            {sessionsData?.count ?? 0}
+          </Text>
+        </Card>
       )}
 
       {!isStaff && activeMembership?.coaches && activeMembership.coaches.length > 0 && (

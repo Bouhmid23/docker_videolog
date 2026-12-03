@@ -102,6 +102,12 @@ async def test_pmc_wellness_rgpd_and_coach_overview(client, mock_claims):
     assert "overload" in ath_row["flags"]
     assert "high_fatigue" in ath_row["flags"]
     assert ath_row["tss_7d"] == 1260.0
+    # champs ajoutés pour le tableau de bord : dernière séance, séances de la semaine, seuils, courbe
+    assert ath_row["activities_7d"] >= 1
+    assert ath_row["last_activity_at"]
+    assert isinstance(ath_row["has_thresholds"], bool)
+    assert isinstance(ath_row["ctl_trend"], list)
+    assert "planned_7d" in ath_row
 
 
 @pytest.mark.asyncio

@@ -259,15 +259,21 @@ async def coach_overview(
 
     # Requêtes batch (anti N+1) : 4 requêtes au lieu de 4 * N
     latest_pmc_by_uid: dict[str, dict[str, Any]] = {}
+    trend_by_uid: dict[str, list[float]] = {}
+    month_ago_iso = (today - timedelta(days=30)).isoformat()
     async for pmc in db_mod.daily_metrics_col.find(
-        {"org_id": org_id, "uid": {"$in": uids}, "date": {"$lte": today_iso}},
+        {"org_id": org_id, "uid": {"$in": uids}, "date": {"$gte": month_ago_iso, "$lte": today_iso}},
         {"_id": 0},
     ).sort("date", -1):
         p_uid = pmc.get("uid")
-        if p_uid and p_uid not in latest_pmc_by_uid:
+        if not p_uid:
+            continue
+        if p_uid not in latest_pmc_by_uid:
             latest_pmc_by_uid[p_uid] = pmc
+        trend_by_uid.setdefault(p_uid, []).append(float(pmc.get("ctl") or 0.0))
 
     tss_7d_by_uid: dict[str, float] = {}
+    activities_7d_by_uid: dict[str, int] = {}
     async for a in db_mod.activities_col.find(
         {"org_id": org_id, "uid": {"$in": uids}, "start_time": {"$gte": week_ago_dt}},
         {"uid": 1, "metrics.tss": 1},
@@ -277,6 +283,28 @@ async def coach_overview(
             tss_7d_by_uid[a_uid] = tss_7d_by_uid.get(a_uid, 0.0) + float(
                 (a.get("metrics") or {}).get("tss") or 0.0
             )
+            activities_7d_by_uid[a_uid] = activities_7d_by_uid.get(a_uid, 0) + 1
+
+    last_activity_by_uid: dict[str, Any] = {}
+    async for row in db_mod.activities_col.aggregate(
+        [
+            {"$match": {"org_id": org_id, "uid": {"$in": uids}}},
+            {"$group": {"_id": "$uid", "last": {"$max": "$start_time"}}},
+        ]
+    ):
+        last_activity_by_uid[row["_id"]] = row.get("last")
+
+    planned_7d_by_uid: dict[str, int] = {}
+    async for pw in db_mod.planned_workouts_col.find(
+        {"org_id": org_id, "uid": {"$in": uids}, "date": {"$gte": week_ago_iso, "$lte": today_iso}},
+        {"uid": 1},
+    ):
+        if pw.get("uid"):
+            planned_7d_by_uid[pw["uid"]] = planned_7d_by_uid.get(pw["uid"], 0) + 1
+
+    uids_with_thresholds = set(
+        await db_mod.threshold_history_col.distinct("uid", {"org_id": org_id, "uid": {"$in": uids}})
+    )
 
     latest_well_by_uid: dict[str, dict[str, Any]] = {}
     async for w in db_mod.wellness_entries_col.find(
@@ -339,6 +367,15 @@ async def coach_overview(
                 "latest_wellness": latest_well,
                 "missed_workouts_7d": missed_count,
                 "flags": flags,
+                "activities_7d": activities_7d_by_uid.get(uid, 0),
+                "planned_7d": planned_7d_by_uid.get(uid, 0),
+                "last_activity_at": (
+                    last_activity_by_uid[uid].isoformat()
+                    if isinstance(last_activity_by_uid.get(uid), datetime)
+                    else last_activity_by_uid.get(uid)
+                ),
+                "has_thresholds": uid in uids_with_thresholds,
+                "ctl_trend": [round(v, 1) for v in reversed(trend_by_uid.get(uid, [])[:14])],
             }
         )
 
