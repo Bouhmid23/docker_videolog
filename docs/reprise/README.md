@@ -15,6 +15,7 @@ Les guides plus anciens du dossier `docs/` (mobile, Flutter, déploiement VPS d�
 | comprendre un parcours (inscription, invitation, live…) | [06-WORKFLOWS.md](06-WORKFLOWS.md) |
 | dépanner (mail, live, build…) | [07-PIEGES-ET-DEPANNAGE.md](07-PIEGES-ET-DEPANNAGE.md) |
 | savoir ce qui reste à faire | [08-DETTE-ET-BACKLOG.md](08-DETTE-ET-BACKLOG.md) |
+| reprendre en session Claude | [../PROMPT-PROCHAINE-SESSION.md](../PROMPT-PROCHAINE-SESSION.md) |
 
 ## Le projet en cinq lignes
 - Plateforme de coaching sportif en visio : un coach et des athlètes en séance live, avec télémétrie (cardio, puissance…), pose du corps (avatar) et enregistrement vidéo.

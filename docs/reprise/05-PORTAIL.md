@@ -27,6 +27,12 @@ React 18 + TypeScript + Vite, Mantine 7 (thème sombre), TanStack Query (appels 
 - **Navigation** : le nom de l'utilisateur ouvre un menu (profil, organisation active, déconnexion) ; la barre latérale ne contient que les rubriques.
 - Modales en plein écran sous 576 px, animations coupées si `prefers-reduced-motion`.
 
+## Tableau de bord coach et fiche athlète (refaits le 3 décembre 2026)
+- **Tableau de bord** (`DashboardPage`) : en haut, sessions à venir/en cours, invitations en attente et athlètes actifs ; puis la liste des athlètes triée par priorité (`components/dashboard/athleteStatus.ts` : `getAthleteStatus`, `sortByPriority`, `formatLastActivity`). Source des chiffres : `GET /v1/orgs/{org}/coach/overview` (`routers/analytics.py`, `coach_overview`).
+- **Fiche athlète** (`AthleteDetailPage`) : statut + raison, 4 chiffres (condition physique = CTL, fatigue récente = ATL, forme du jour = TSB, charge 7 jours), courbe PMC 90 jours, dernières séances, séances prévues sur 14 jours, objectifs, sessions auxquelles l'athlète a participé, profil sportif (message neutre s'il est vide, plus de badge « données de santé »), carte des seuils. Elle réutilise la requête `["coach-overview", orgId]` du tableau de bord : mêmes chiffres partout.
+- **Vocabulaire grand public** : jamais « CTL/ATL/TSB/TSS » à l'écran. Chaque chiffre a un « ? » (`components/ui/Help.tsx`) qui l'explique en une phrase.
+- **Calcul** : score d'effort (TSS) par séance (puissance, sinon allure, sinon cardio, sinon ressenti) ; condition = moyenne lissée sur 42 jours, fatigue = sur 7 jours, forme = condition − fatigue. Alertes : forme < −25 (surcharge), condition qui monte de plus de 8 par semaine, fatigue déclarée, séances prévues non faites.
+
 ## Authentification côté portail
 - Inscription : compte Firebase créé, puis e-mail de confirmation envoyé par notre SMTP (`POST /v1/me/verification-email`) ; repli sur l'e-mail Firebase si l'API est indisponible. Le lien ouvre `/auth/action` avec un bouton « Confirmer mon adresse » (le code n'est consommé qu'au clic, ce qui évite qu'un scanner de messagerie l'invalide).
 - Les e-mails de réinitialisation de mot de passe passent encore par la page Firebase par défaut (non personnalisée).

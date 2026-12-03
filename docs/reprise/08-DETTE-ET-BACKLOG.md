@@ -44,6 +44,12 @@ Méthode proposée : pour chaque parcours de [06-WORKFLOWS.md](06-WORKFLOWS.md),
 - **P2** : le comportement réel des ballons du coach avec un mobile n'a pas été revérifié après correction.
 - **P3** : couverture des routes Python correcte pour les comptes et les sessions ; à compléter pour l'analyse (PMC) et l'ingestion.
 
+## Revue du portail page par page (en cours, 3 décembre 2026)
+Méthode : ouvrir chaque page avec le compte de démonstration (`lahkimi.maziz+test1@gmail.com`, données `seed_demo.py`), noter ce qui est illisible ou vide, proposer un plan, coder après accord.
+- Fait : tableau de bord coach, fiche athlète.
+- **À faire, dans l'ordre** : Activités, Calendrier, Performance, Membres, Groupes, Organisation/Réglages. Vérifier chaque page à l'écran (à 375 px et 1280 px) : la fiche athlète et le tableau de bord n'ont pas encore été vus à l'écran avec un compte coach.
+- Même exigence partout : français simple, pas de sigles, un « ? » qui explique chaque chiffre, état vide qui explique quoi faire.
+
 ## Portail (expérience utilisateur)
 Fait en décembre 2026 : sélecteurs multiples, menu du compte, fil d'Ariane, confirmations, squelettes, tableaux Activités / Membres / Sessions, accessibilité de base. Reste :
 - **P2** : `DataTable` à appliquer aux autres tableaux (Invitations, Groupes, Plans, Séances types, Seuils) ; sur téléphone, présenter les longues listes en cartes.
