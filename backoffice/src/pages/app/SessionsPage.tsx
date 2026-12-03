@@ -9,7 +9,6 @@ import {
   Paper,
   Select,
   Stack,
-  Table,
   Text,
   TextInput,
   Title,
@@ -23,6 +22,8 @@ import { useAuth } from "../../auth/AuthProvider";
 import { ApiError, apiFetch } from "../../lib/api";
 import type { GroupItem, OrgMember, SessionItem } from "../../types";
 import { MultiSelect } from "../../components/ui/MultiSelect";
+import { DataTable } from "../../components/ui/DataTable";
+import type { ColumnDef } from "@tanstack/react-table";
 
 export function SessionsPage() {
   const navigate = useNavigate();
@@ -92,6 +93,109 @@ export function SessionsPage() {
           : m.email ?? m.uid,
     })) ?? [];
 
+  type SessionRow = NonNullable<typeof sessionsData>["sessions"][number];
+  const columns: ColumnDef<SessionRow, unknown>[] = [
+    {
+      id: "title",
+      header: "Titre",
+      accessorFn: (s) => s.title || s.room_name,
+      cell: ({ row }) => (
+        <Text size="sm" fw={500}>
+          {row.original.title || row.original.room_name}
+        </Text>
+      ),
+    },
+    {
+      id: "room",
+      header: "Identifiant room (mobile)",
+      accessorFn: (s) => s.room_name,
+      cell: ({ row }) => (
+        <Group gap="xs">
+          <Text size="xs" ff="monospace">
+            {row.original.room_name}
+          </Text>
+          <CopyButton value={row.original.room_name}>
+            {({ copied, copy }) => (
+              <ActionIcon
+                aria-label="Copier le nom de la room"
+                size="sm"
+                variant="subtle"
+                color={copied ? "teal" : "gray"}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  copy();
+                }}
+              >
+                {copied ? <Check size={14} /> : <Copy size={14} />}
+              </ActionIcon>
+            )}
+          </CopyButton>
+        </Group>
+      ),
+    },
+    {
+      id: "participants",
+      header: "Participants",
+      accessorFn: (s) => s.participant_uids?.length ?? 0,
+    },
+    {
+      id: "status",
+      header: "Statut",
+      accessorFn: (s) => (s.finished ? "Terminée" : s.joinable === false ? "Expirée" : s.recording ? "Enregistrement" : "Active"),
+      cell: ({ row }) => {
+        const s = row.original;
+        return s.finished ? (
+          <Badge color="gray">Terminée</Badge>
+        ) : s.joinable === false ? (
+          <Badge color="orange">Expirée</Badge>
+        ) : s.recording ? (
+          <Badge color="red">Enregistrement</Badge>
+        ) : (
+          <Badge color="green">Active</Badge>
+        );
+      },
+    },
+    {
+      id: "actions",
+      header: "Actions",
+      enableSorting: false,
+      enableHiding: false,
+      cell: ({ row }) => {
+        const s = row.original;
+        return (
+          <Group gap="xs" justify="flex-end">
+            {!s.finished && s.joinable !== false && (
+              <Button
+                size="xs"
+                variant="filled"
+                color="cyan"
+                leftSection={<Video size={14} />}
+                component="a"
+                href={`/app/live/${encodeURIComponent(s.room_name)}`}
+                target="_blank"
+                rel="noreferrer"
+                onClick={(e) => e.stopPropagation()}
+              >
+                Rejoindre en direct
+              </Button>
+            )}
+            <Button
+              size="xs"
+              variant="light"
+              leftSection={<Play size={14} />}
+              onClick={(e) => {
+                e.stopPropagation();
+                navigate(`/app/sessions/${s.room_name}`);
+              }}
+            >
+              Consulter
+            </Button>
+          </Group>
+        );
+      },
+    },
+  ];
+
   return (
     <Stack gap="md">
       <Group justify="space-between">
@@ -103,97 +207,14 @@ export function SessionsPage() {
         )}
       </Group>
 
-      <Paper withBorder radius="md" p="md">
+      <Paper withBorder radius="md" p={sessionsData?.sessions.length ? 0 : "md"}>
         {sessionsData?.sessions.length ? (
-          <Table.ScrollContainer minWidth={640}>
-<Table striped highlightOnHover>
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th>Titre</Table.Th>
-                <Table.Th>Identifiant room (mobile)</Table.Th>
-                <Table.Th>Participants</Table.Th>
-                <Table.Th>Statut</Table.Th>
-                <Table.Th style={{ textAlign: "right" }}>Actions</Table.Th>
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {sessionsData.sessions.map((s) => (
-                <Table.Tr
-                  key={s.room_name}
-                  style={{ cursor: "pointer" }}
-                  onClick={() => navigate(`/app/sessions/${s.room_name}`)}
-                >
-                  <Table.Td fw={500}>{s.title || s.room_name}</Table.Td>
-                  <Table.Td>
-                    <Group gap="xs">
-                      <Text size="xs" ff="monospace">
-                        {s.room_name}
-                      </Text>
-                      <CopyButton value={s.room_name}>
-                        {({ copied, copy }) => (
-                          <ActionIcon aria-label="Copier le nom de la room"
-                            size="sm"
-                            variant="subtle"
-                            color={copied ? "teal" : "gray"}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              copy();
-                            }}
-                            title="Copier le nom de la room"
-                          >
-                            {copied ? <Check size={14} /> : <Copy size={14} />}
-                          </ActionIcon>
-                        )}
-                      </CopyButton>
-                    </Group>
-                  </Table.Td>
-                  <Table.Td>{s.participant_uids?.length ?? 0}</Table.Td>
-                  <Table.Td>
-                    {s.finished ? (
-                      <Badge color="gray">Terminée</Badge>
-                    ) : s.joinable === false ? (
-                      <Badge color="orange">Expirée</Badge>
-                    ) : s.recording ? (
-                      <Badge color="red">Enregistrement</Badge>
-                    ) : (
-                      <Badge color="green">Active</Badge>
-                    )}
-                  </Table.Td>
-                  <Table.Td style={{ textAlign: "right" }}>
-                    <Group gap="xs" justify="flex-end">
-                      {!s.finished && s.joinable !== false && (
-                        <Button
-                          size="xs"
-                          variant="filled"
-                          color="cyan"
-                          leftSection={<Video size={14} />}
-                          component="a"
-                          href={`/app/live/${encodeURIComponent(s.room_name)}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          Rejoindre en direct
-                        </Button>
-                      )}
-                      <Button
-                        size="xs"
-                        variant="light"
-                        leftSection={<Play size={14} />}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          navigate(`/app/sessions/${s.room_name}`);
-                        }}
-                      >
-                        Consulter
-                      </Button>
-                    </Group>
-                  </Table.Td>
-                </Table.Tr>
-              ))}
-            </Table.Tbody>
-          </Table>
-</Table.ScrollContainer>
+          <DataTable
+            data={sessionsData.sessions}
+            columns={columns}
+            searchPlaceholder="Rechercher une session"
+            onRowClick={(s) => navigate(`/app/sessions/${s.room_name}`)}
+          />
         ) : (
           <Text size="sm" c="dimmed">
             Aucune session disponible.

@@ -11,7 +11,6 @@ import {
   Paper,
   Select,
   Stack,
-  Table,
   Text,
   TextInput,
   Title,
@@ -23,7 +22,10 @@ import { Check, Copy, Trash2, UserPlus } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../../auth/AuthProvider";
 import { ApiError, apiFetch } from "../../lib/api";
-import { ROLE_LABELS } from "../../lib/constants";
+import { ROLE_LABELS, formatSportLabel } from "../../lib/constants";
+import type { ColumnDef } from "@tanstack/react-table";
+import { DataTable } from "../../components/ui/DataTable";
+import { ListSkeleton } from "../../components/ui/Skeletons";
 import type { GroupItem, MemberRole, OrgMember } from "../../types";
 import { MultiSelect } from "../../components/ui/MultiSelect";
 import { confirmAction } from "../../components/ui/confirm";
@@ -151,6 +153,109 @@ export function MembersPage() {
     openInvite();
   };
 
+  const memberName = (m: OrgMember) =>
+    m.first_name || m.last_name ? `${m.first_name ?? ""} ${m.last_name ?? ""}`.trim() : (m.email ?? m.uid);
+
+  const columns: ColumnDef<OrgMember, unknown>[] = [
+    {
+      id: "name",
+      header: "Nom",
+      accessorFn: (m) => memberName(m),
+      cell: ({ row }) =>
+        row.original.role === "athlete" ? (
+          <Anchor component={Link} to={`/app/athletes/${row.original.uid}`} fw={500}>
+            {memberName(row.original)}
+          </Anchor>
+        ) : (
+          <Text size="sm" fw={500}>
+            {memberName(row.original)}
+          </Text>
+        ),
+    },
+    { id: "email", header: "E-mail", accessorFn: (m) => m.email ?? "—" },
+    {
+      id: "role",
+      header: "Rôle",
+      accessorFn: (m) => ROLE_LABELS[m.role] ?? m.role,
+      cell: ({ row }) => <Badge variant="light">{ROLE_LABELS[row.original.role] ?? row.original.role}</Badge>,
+    },
+    {
+      id: "sports",
+      header: "Profil / Sports",
+      enableSorting: false,
+      accessorFn: (m) =>
+        m.role !== "athlete" && m.coach_profile?.sports?.length
+          ? m.coach_profile.sports.map((s) => formatSportLabel(s.sport)).join(" ")
+          : m.has_athlete_profile
+            ? formatSportLabel(m.sport ?? "")
+            : "",
+      cell: ({ row }) => {
+        const m = row.original;
+        return m.role !== "athlete" && m.coach_profile?.sports && m.coach_profile.sports.length > 0 ? (
+          <Group gap={4} wrap="wrap">
+            {m.coach_profile.sports.map((s) => (
+              <Badge key={s.sport} color="cyan" variant="light">
+                {formatSportLabel(s.sport)} · {s.level}
+              </Badge>
+            ))}
+          </Group>
+        ) : m.has_athlete_profile ? (
+          <Badge color="teal" variant="light">
+            {formatSportLabel(m.sport ?? "")} · {m.level}
+          </Badge>
+        ) : (
+          <Text size="xs" c="dimmed">
+            Non renseigné
+          </Text>
+        );
+      },
+    },
+    {
+      id: "actions",
+      header: "Actions",
+      enableSorting: false,
+      enableHiding: false,
+      cell: ({ row }) => {
+        const m = row.original;
+        return (
+          <Group gap="xs">
+            {orgType === "club" && (
+              <Button
+                size="xs"
+                variant="subtle"
+                onClick={() => {
+                  setEditMember(m);
+                  setEditRole(m.role);
+                  setEditGroups(m.group_ids);
+                }}
+              >
+                Modifier
+              </Button>
+            )}
+            {m.role !== "owner" && (
+              <ActionIcon
+                aria-label="Retirer ce membre"
+                color="red"
+                variant="subtle"
+                onClick={() =>
+                  confirmAction({
+                    title: "Retirer ce membre",
+                    message: "Le membre perdra l'accès à l'organisation.",
+                    confirmLabel: "Retirer le membre",
+                    onConfirm: () => removeMutation.mutate(m.uid),
+                  })
+                }
+              >
+                <Trash2 size={15} />
+              </ActionIcon>
+            )}
+          </Group>
+        );
+      },
+    },
+  ];
+  const visibleColumns = columns.filter((c) => isAdmin || c.id !== "actions");
+
   return (
     <Stack gap="md">
       <Group justify="space-between">
@@ -184,97 +289,17 @@ export function MembersPage() {
         )}
       </Group>
 
-      <Paper withBorder radius="md" p="md">
-        <Table.ScrollContainer minWidth={640}>
-<Table striped highlightOnHover>
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>Nom</Table.Th>
-              <Table.Th>E-mail</Table.Th>
-              <Table.Th>Rôle</Table.Th>
-              <Table.Th>Profil / Sports</Table.Th>
-              {isAdmin && <Table.Th>Actions</Table.Th>}
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
-            {membersData?.members.map((m) => (
-              <Table.Tr key={m.uid}>
-                <Table.Td>
-                  {m.role === "athlete" ? (
-                    <Anchor component={Link} to={`/app/athletes/${m.uid}`} fw={500}>
-                      {m.first_name || m.last_name
-                        ? `${m.first_name ?? ""} ${m.last_name ?? ""}`.trim()
-                        : m.email ?? m.uid}
-                    </Anchor>
-                  ) : (
-                    <Text size="sm" fw={500}>
-                      {m.first_name || m.last_name
-                        ? `${m.first_name ?? ""} ${m.last_name ?? ""}`.trim()
-                        : m.email ?? m.uid}
-                    </Text>
-                  )}
-                </Table.Td>
-                <Table.Td>{m.email ?? "—"}</Table.Td>
-                <Table.Td>
-                  <Badge variant="light">{ROLE_LABELS[m.role] ?? m.role}</Badge>
-                </Table.Td>
-                <Table.Td>
-                  {m.role !== "athlete" &&
-                  m.coach_profile?.sports &&
-                  m.coach_profile.sports.length > 0 ? (
-                    <Group gap={4} wrap="wrap">
-                      {m.coach_profile.sports.map((s) => (
-                        <Badge key={s.sport} color="cyan" variant="light">
-                          {s.sport} · {s.level}
-                        </Badge>
-                      ))}
-                    </Group>
-                  ) : m.has_athlete_profile ? (
-                    <Badge color="teal" variant="light">
-                      {m.sport} · {m.level}
-                    </Badge>
-                  ) : (
-                    <Text size="xs" c="dimmed">
-                      Non renseigné
-                    </Text>
-                  )}
-                </Table.Td>
-                {isAdmin && (
-                  <Table.Td>
-                    <Group gap="xs">
-                      {orgType === "club" && (
-                        <Button
-                          size="xs"
-                          variant="subtle"
-                          onClick={() => {
-                            setEditMember(m);
-                            setEditRole(m.role);
-                            setEditGroups(m.group_ids);
-                          }}
-                        >
-                          Modifier
-                        </Button>
-                      )}
-                      {m.role !== "owner" && (
-                        <ActionIcon aria-label="Retirer ce membre"
-                          color="red"
-                          variant="subtle"
-                          onClick={() =>
- confirmAction({ title: "Retirer ce membre", message: "Le membre perdra l'accès à l'organisation.", confirmLabel: "Retirer le membre", onConfirm: () => removeMutation.mutate(m.uid) })
-}
-                          title="Retirer"
-                        >
-                          <Trash2 size={15} />
-                        </ActionIcon>
-                      )}
-                    </Group>
-                  </Table.Td>
-                )}
-              </Table.Tr>
-            ))}
-          </Table.Tbody>
-        </Table>
-</Table.ScrollContainer>
+      <Paper withBorder radius="md" p={0}>
+        {!membersData ? (
+          <ListSkeleton />
+        ) : (
+          <DataTable
+            data={membersData.members}
+            columns={visibleColumns}
+            searchPlaceholder="Rechercher un membre"
+            initialSorting={[{ id: "name", desc: false }]}
+          />
+        )}
       </Paper>
 
       <Modal opened={inviteOpen} onClose={closeInvite} title="Inviter un membre">

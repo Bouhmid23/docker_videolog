@@ -5,11 +5,9 @@ import {
   Badge,
   Button,
   Card,
-  Center,
   CopyButton,
   Grid,
   Group,
-  Loader,
   Modal,
   NumberInput,
   Select,
@@ -46,6 +44,7 @@ import type {
   SessionRecording,
   TelemetryPoint,
 } from "../../types";
+import { PageSkeleton } from "../../components/ui/Skeletons";
 
 export function SessionDetailPage() {
   const { roomName = "" } = useParams<{ roomName: string }>();
@@ -391,11 +390,7 @@ export function SessionDetailPage() {
   }
 
   if (sessionLoading) {
-    return (
-      <Center py="xl">
-        <Loader size="lg" />
-      </Center>
-    );
+    return <PageSkeleton />;
   }
 
   if (sessionError || !session) {
