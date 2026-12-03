@@ -2,6 +2,7 @@
 from datetime import UTC, datetime, timedelta
 import os
 import uuid
+from urllib.parse import parse_qs, quote, urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
@@ -26,6 +27,14 @@ router = APIRouter(prefix="/v1/me", tags=["accounts"])
 
 APP_PUBLIC_URL = os.environ.get("APP_PUBLIC_URL", "https://app.videolog.app").rstrip("/")
 VERIFICATION_COOLDOWN_S = 60
+
+
+def portal_verification_link(firebase_link: str) -> str:
+    """Lien vers la page de confirmation du portail (bouton explicite), à partir du lien Firebase."""
+    code = parse_qs(urlparse(firebase_link).query).get("oobCode", [""])[0]
+    if not code:
+        return firebase_link
+    return f"{APP_PUBLIC_URL}/auth/action?mode=verifyEmail&oobCode={quote(code, safe='')}"
 
 
 def _serialize_dt(value):
@@ -478,7 +487,8 @@ async def send_my_verification_email(account: Account = Depends(current_account)
     )
 
     try:
-        link = await generate_verification_link(account.email, f"{APP_PUBLIC_URL}/verify-email")
+        firebase_link = await generate_verification_link(account.email, f"{APP_PUBLIC_URL}/verify-email")
+        link = portal_verification_link(firebase_link)
         sent = await send_verification_email(account.email, link)
     except Exception:
         sent = False
