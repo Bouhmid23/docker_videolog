@@ -23,6 +23,7 @@ import { ApiError, apiFetch } from "../../lib/api";
 import type { GroupItem, OrgMember, SessionItem } from "../../types";
 import { MultiSelect } from "../../components/ui/MultiSelect";
 import { DataTable } from "../../components/ui/DataTable";
+import { ListSkeleton } from "../../components/ui/Skeletons";
 import type { ColumnDef } from "@tanstack/react-table";
 
 export function SessionsPage() {
@@ -207,8 +208,10 @@ export function SessionsPage() {
         )}
       </Group>
 
-      <Paper withBorder radius="md" p={sessionsData?.sessions.length ? 0 : "md"}>
-        {sessionsData?.sessions.length ? (
+      <Paper withBorder radius="md" p={sessionsData && sessionsData.sessions.length === 0 ? "md" : 0}>
+        {!sessionsData ? (
+          <ListSkeleton rows={3} />
+        ) : sessionsData.sessions.length ? (
           <DataTable
             data={sessionsData.sessions}
             columns={columns}
