@@ -15,11 +15,18 @@ import {
   Title,
 } from "@mantine/core";
 import { signInWithEmailAndPassword, signInWithPopup } from "firebase/auth";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { auth, googleProvider } from "../../lib/firebase";
 
 export function LoginPage() {
   const navigate = useNavigate();
+  const location = useLocation();
+  // Retour à la page demandée avant la connexion (ex. un lien de salle live), sinon au tableau de bord.
+  const from = (location.state as { from?: { pathname?: string; search?: string } } | null)?.from;
+  const target =
+    from?.pathname && from.pathname.startsWith("/") && !from.pathname.startsWith("//")
+      ? `${from.pathname}${from.search ?? ""}`
+      : "/app";
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -31,7 +38,7 @@ export function LoginPage() {
     setLoading(true);
     try {
       await signInWithEmailAndPassword(auth, email.trim(), password);
-      navigate("/app", { replace: true });
+      navigate(target, { replace: true });
     } catch {
       setError("Identifiants incorrects ou compte introuvable.");
     } finally {
@@ -44,7 +51,7 @@ export function LoginPage() {
     setLoading(true);
     try {
       await signInWithPopup(auth, googleProvider);
-      navigate("/app", { replace: true });
+      navigate(target, { replace: true });
     } catch {
       setError("La connexion Google a échoué ou a été annulée.");
     } finally {

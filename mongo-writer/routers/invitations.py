@@ -492,11 +492,14 @@ async def list_my_pending_invitations(
 @router.post("/v1/me/invitations/{inv_id}/accept")
 async def accept_my_invitation(
     inv_id: str,
+    body: AcceptInvitationIn | None = None,
     account: Account = Depends(current_account),
 ):
     inv = await invitations_col.find_one({"_id": inv_id})
     inv = _ensure_invitation_usable(inv)
-    return await _accept_invitation_doc(inv, account)
+    # Le mobile appelle cette route sans corps ; le web y joint le consentement s'il vient de le donner.
+    consent = bool(body and body.age_confirmed and body.terms_accepted)
+    return await _accept_invitation_doc(inv, account, consent=consent)
 
 
 @router.post("/v1/me/invitations/{inv_id}/decline")

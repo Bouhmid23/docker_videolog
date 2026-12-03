@@ -62,3 +62,27 @@ async def test_existing_account_is_not_asked_again(client, mock_claims):
     mock_claims.update({"uid": "old-1", "email": "ancien@test.fr", "email_verified": True})
     ok = await client.post(f"/v1/invitations/{token}/accept", json={})
     assert ok.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_accept_my_invitation_records_consent_when_given(client, mock_claims):
+    import db as db_mod
+    await _invite(client, mock_claims, "web@test.fr")
+    mock_claims.update({"uid": "web-1", "email": "web@test.fr", "email_verified": True})
+    pending = (await client.get("/v1/me/invitations")).json()["invitations"]
+    assert len(pending) == 1
+    ok = await client.post(
+        f"/v1/me/invitations/{pending[0]['id']}/accept",
+        json={"age_confirmed": True, "terms_accepted": True},
+    )
+    assert ok.status_code == 200
+    user = await db_mod.users_col.find_one({"_id": "web-1"})
+    assert user["terms_accepted_at"] and user["age_confirmed_at"]
+
+
+@pytest.mark.asyncio
+async def test_accept_my_invitation_without_body_still_works_for_mobile(client, mock_claims):
+    await _invite(client, mock_claims, "mob@test.fr")
+    mock_claims.update({"uid": "mob-1", "email": "mob@test.fr", "email_verified": True})
+    pending = (await client.get("/v1/me/invitations")).json()["invitations"]
+    assert (await client.post(f"/v1/me/invitations/{pending[0]['id']}/accept")).status_code == 200

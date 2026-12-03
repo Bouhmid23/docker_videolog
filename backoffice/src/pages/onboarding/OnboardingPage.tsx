@@ -1,8 +1,10 @@
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   Alert,
   Button,
   Checkbox,
+  Badge,
   Container,
   Group,
   MultiSelect,
@@ -16,18 +18,33 @@ import {
 import { Navigate, useNavigate } from "react-router-dom";
 import { useAuth } from "../../auth/AuthProvider";
 import { ApiError, apiFetch } from "../../lib/api";
-import { SPORTS } from "../../lib/constants";
+import { ROLE_LABELS, SPORTS } from "../../lib/constants";
 import { auth } from "../../lib/firebase";
 import type { OrgType } from "../../types";
+
+interface PendingInvitation {
+  id: string;
+  org_name: string;
+  role: string;
+  inviter_name?: string | null;
+}
 
 export function OnboardingPage() {
   const { me, refreshMe } = useAuth();
   const navigate = useNavigate();
 
-  const [accountType, setAccountType] = useState<OrgType>(() => {
-    const saved = localStorage.getItem("videolog_signup_type");
-    return saved === "solo_coach" ? "solo_coach" : "club";
+  const [accountType, setAccountType] = useState<OrgType>("club");
+  const [creating, setCreating] = useState(false);
+  const [busyInvId, setBusyInvId] = useState<string | null>(null);
+  const invitationsQuery = useQuery({
+    queryKey: ["onboarding-invitations"],
+    queryFn: () =>
+      apiFetch<{ invitations: PendingInvitation[] }>("/v1/me/invitations").then(
+        (r) => r.invitations
+      ),
+    retry: false,
   });
+  const pendingInvitations = invitationsQuery.data ?? [];
   const [organizationName, setOrganizationName] = useState("");
   const [sports, setSports] = useState<string[]>([]);
   const [city, setCity] = useState("");
@@ -44,6 +61,41 @@ export function OnboardingPage() {
   if (me && !me.needs_onboarding) {
     return <Navigate to="/app" replace />;
   }
+
+  const handleAcceptInvitation = async (invId: string) => {
+    setError(null);
+    if (!consentsGiven && (!ageConfirmed || !termsAccepted)) {
+      setError("Confirmez votre âge et acceptez les conditions générales d'utilisation.");
+      return;
+    }
+    setBusyInvId(invId);
+    try {
+      await apiFetch(`/v1/me/invitations/${invId}/accept`, {
+        method: "POST",
+        body: JSON.stringify({ age_confirmed: ageConfirmed, terms_accepted: termsAccepted }),
+      });
+      localStorage.removeItem("videolog_consents");
+      await auth.currentUser?.getIdToken(true);
+      await refreshMe();
+      navigate("/app", { replace: true });
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Impossible d'accepter l'invitation.");
+    } finally {
+      setBusyInvId(null);
+    }
+  };
+
+  const handleDeclineInvitation = async (invId: string) => {
+    setBusyInvId(invId);
+    try {
+      await apiFetch(`/v1/me/invitations/${invId}/decline`, { method: "POST" });
+      await invitationsQuery.refetch();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Impossible de refuser l'invitation.");
+    } finally {
+      setBusyInvId(null);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -87,7 +139,6 @@ export function OnboardingPage() {
           throw err;
         }
       }
-      localStorage.removeItem("videolog_signup_type");
       localStorage.removeItem("videolog_consents");
       await refreshMe();
       navigate("/app", { replace: true });
@@ -99,6 +150,69 @@ export function OnboardingPage() {
       setLoading(false);
     }
   };
+
+  if (pendingInvitations.length > 0 && !creating) {
+    return (
+      <Container size={520} my={50}>
+        <Title ta="center" fw={700}>
+          Vous avez été invité
+        </Title>
+        <Text c="dimmed" size="sm" ta="center" mt={4}>
+          Acceptez l'invitation pour rejoindre votre club ou votre coach.
+        </Text>
+        <Stack mt={24}>
+          {error && (
+            <Alert color="red" variant="light">
+              {error}
+            </Alert>
+          )}
+          {pendingInvitations.map((inv) => (
+            <Paper key={inv.id} withBorder shadow="sm" p="lg" radius="md">
+              <Stack gap="sm">
+                <Text>
+                  {inv.inviter_name ? <strong>{inv.inviter_name}</strong> : "Un coach"} vous invite à
+                  rejoindre <strong>{inv.org_name}</strong> en tant que{" "}
+                  <Badge size="sm">{ROLE_LABELS[inv.role] ?? inv.role}</Badge>
+                </Text>
+                {!consentsGiven && (
+                  <>
+                    <Checkbox
+                      label="Je certifie avoir au moins 15 ans révolus"
+                      checked={ageConfirmed}
+                      onChange={(e) => setAgeConfirmed(e.currentTarget.checked)}
+                    />
+                    <Checkbox
+                      label="J'accepte les conditions générales d'utilisation et la politique de confidentialité"
+                      checked={termsAccepted}
+                      onChange={(e) => setTermsAccepted(e.currentTarget.checked)}
+                    />
+                  </>
+                )}
+                <Group grow>
+                  <Button
+                    onClick={() => handleAcceptInvitation(inv.id)}
+                    loading={busyInvId === inv.id}
+                  >
+                    Accepter
+                  </Button>
+                  <Button
+                    variant="default"
+                    onClick={() => handleDeclineInvitation(inv.id)}
+                    disabled={busyInvId === inv.id}
+                  >
+                    Refuser
+                  </Button>
+                </Group>
+              </Stack>
+            </Paper>
+          ))}
+          <Button variant="subtle" color="gray" onClick={() => setCreating(true)}>
+            Je représente un club ou je suis coach privé
+          </Button>
+        </Stack>
+      </Container>
+    );
+  }
 
   return (
     <Container size={520} my={50}>

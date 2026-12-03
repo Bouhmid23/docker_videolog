@@ -10,7 +10,6 @@ import {
   Image,
   Paper,
   PasswordInput,
-  SegmentedControl,
   Stack,
   Text,
   TextInput,
@@ -23,11 +22,9 @@ import {
 import { Link, useNavigate } from "react-router-dom";
 import { auth, googleProvider } from "../../lib/firebase";
 import { sendVerificationEmail } from "../../lib/verificationEmail";
-import type { OrgType } from "../../types";
 
 export function SignupPage() {
   const navigate = useNavigate();
-  const [accountType, setAccountType] = useState<OrgType>("club");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [ageConfirmed, setAgeConfirmed] = useState(false);
@@ -58,7 +55,6 @@ export function SignupPage() {
 
     setLoading(true);
     try {
-      localStorage.setItem("videolog_signup_type", accountType);
       localStorage.setItem("videolog_consents", "1");
       const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
       await sendVerificationEmail(cred.user);
@@ -82,7 +78,6 @@ export function SignupPage() {
     if (!validateChecks()) return;
     setLoading(true);
     try {
-      localStorage.setItem("videolog_signup_type", accountType);
       localStorage.setItem("videolog_consents", "1");
       await signInWithPopup(auth, googleProvider);
       navigate("/onboarding", { replace: true });
@@ -112,21 +107,6 @@ export function SignupPage() {
               {error}
             </Alert>
           )}
-
-          <div>
-            <Text size="sm" fw={500} mb={6}>
-              Type de structure
-            </Text>
-            <SegmentedControl
-              fullWidth
-              value={accountType}
-              onChange={(v) => setAccountType(v as OrgType)}
-              data={[
-                { label: "Club sportif", value: "club" },
-                { label: "Coach privé", value: "solo_coach" },
-              ]}
-            />
-          </div>
 
           <Checkbox
             label="Je certifie avoir au moins 15 ans révolus"
