@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
+import logging
 import os
 from typing import Any, Literal
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 
 from auth_firebase import (
     Account,
@@ -26,6 +27,7 @@ from models import (
 )
 from services.sports_catalog import build_org_sports_details, get_sport_meta
 
+log = logging.getLogger(__name__)
 router = APIRouter(tags=["join-requests"])
 
 APP_PUBLIC_URL = os.environ.get("APP_PUBLIC_URL", "https://app.videolog.app").rstrip("/")
@@ -113,11 +115,34 @@ def _serialize_join_request_base(doc: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+async def _send_received_emails(
+    emails: list[str],
+    org_name: str,
+    applicant_name: str,
+    sports_labels: list[str],
+    message: str | None,
+    review_url: str,
+) -> None:
+    for email in emails:
+        try:
+            await send_join_request_received_email(
+                to_email=email,
+                org_name=org_name,
+                applicant_name=applicant_name,
+                sports_labels=sports_labels,
+                message=message,
+                review_url=review_url,
+            )
+        except Exception:
+            log.exception("Mail de demande d'adhésion non envoyé à %s", email)
+
+
 @router.post("/v1/orgs/{org_id}/join-requests", status_code=201)
 async def create_join_request(
     org_id: str,
     body: JoinRequestCreateIn,
     request: Request,
+    background_tasks: BackgroundTasks,
     account: Account = Depends(require_verified_email),
 ):
     """Permet à un utilisateur mobile de demander l'adhésion à un club ou à un coach."""
@@ -289,18 +314,21 @@ async def create_join_request(
         await db_mod.notifications_col.insert_many(notifs)
 
         review_url = f"{APP_PUBLIC_URL}/app/invitations?tab=requests"
-        async for u in db_mod.users_col.find(
-            {"_id": {"$in": unique_recipients}}, {"email": 1}
-        ):
-            if u.get("email"):
-                await send_join_request_received_email(
-                    to_email=u["email"],
-                    org_name=org.get("name", "Videolog"),
-                    applicant_name=applicant_name,
-                    sports_labels=sports_labels,
-                    message=body.message,
-                    review_url=review_url,
-                )
+        recipient_emails = [
+            u["email"]
+            async for u in db_mod.users_col.find({"_id": {"$in": unique_recipients}}, {"email": 1})
+            if u.get("email")
+        ]
+        # Envoi en arrière-plan : le sportif reçoit sa réponse sans attendre le serveur de mail.
+        background_tasks.add_task(
+            _send_received_emails,
+            recipient_emails,
+            org.get("name", "Videolog"),
+            applicant_name,
+            sports_labels,
+            body.message,
+            review_url,
+        )
 
     return {
         "join_request": {
@@ -485,6 +513,7 @@ async def list_org_join_requests(
 async def approve_join_request(
     org_id: str,
     request_id: str,
+    background_tasks: BackgroundTasks,
     body: JoinRequestApproveIn | None = None,
     ctx: OrgContext = Depends(require_org_role("owner", "admin", "coach")),
 ):
@@ -624,7 +653,8 @@ async def approve_join_request(
     )
 
     if applicant_user and applicant_user.get("email"):
-        await send_join_request_decision_email(
+        background_tasks.add_task(
+            send_join_request_decision_email,
             to_email=applicant_user["email"],
             org_name=org.get("name", "Videolog"),
             approved=True,
@@ -646,6 +676,7 @@ async def approve_join_request(
 async def reject_join_request(
     org_id: str,
     request_id: str,
+    background_tasks: BackgroundTasks,
     body: JoinRequestRejectIn | None = None,
     ctx: OrgContext = Depends(require_org_role("owner", "admin", "coach")),
 ):
@@ -699,7 +730,8 @@ async def reject_join_request(
 
     applicant_user = await db_mod.users_col.find_one({"_id": applicant_uid})
     if applicant_user and applicant_user.get("email"):
-        await send_join_request_decision_email(
+        background_tasks.add_task(
+            send_join_request_decision_email,
             to_email=applicant_user["email"],
             org_name=org.get("name", "Videolog"),
             approved=False,
