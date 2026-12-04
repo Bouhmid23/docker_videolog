@@ -14,6 +14,8 @@ export function confirmAction({ title, message, confirmLabel, onConfirm, danger 
   modals.openConfirmModal({
     title,
     centered: true,
+    size: "sm",
+    padding: "lg",
     children: <Text size="sm">{message}</Text>,
     labels: { confirm: confirmLabel, cancel: "Annuler" },
     confirmProps: { color: danger ? "red" : undefined },

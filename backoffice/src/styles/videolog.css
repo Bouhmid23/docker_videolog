@@ -275,14 +275,70 @@ body {
   box-shadow: inset 2px 0 0 var(--vl-cyan);
 }
 
-/* Colonne Actions toujours visible à droite quand le tableau défile */
+/* Colonne Actions toujours visible à droite quand le tableau défile :
+   elle reprend la couleur de sa ligne (fond opaque pour ne rien laisser transparaître) */
+.vl-dt tbody tr {
+  background-color: var(--vl-panel);
+}
+.vl-dt tbody tr:nth-of-type(odd) {
+  background-color: #12171d;
+}
+.vl-dt tbody tr:hover {
+  background-color: #14232f;
+}
 .vl-dt .vl-dt-sticky {
   position: sticky;
   right: 0;
   z-index: 1;
-  background: var(--vl-panel);
+  background-color: inherit;
   white-space: nowrap;
 }
-.vl-dt tbody tr:hover > .vl-dt-sticky {
-  background: #14232f;
+.vl-dt thead .vl-dt-sticky {
+  background-color: var(--vl-panel);
+}
+
+/* Fiche athlète : carte d'identité à gauche, synthèse à droite */
+.vl-athlete-top {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+@media (min-width: 62em) {
+  .vl-athlete-top {
+    grid-template-columns: 320px minmax(0, 1fr);
+  }
+}
+.vl-idcard {
+  overflow: hidden;
+}
+.vl-idcard-banner {
+  position: relative;
+  height: 96px;
+  background: linear-gradient(135deg, #0b3a57 0%, #18abf8 100%);
+  clip-path: polygon(0 0, 100% 0, 100% 62%, 0 100%);
+}
+.vl-idcard-avatar {
+  border: 4px solid var(--vl-panel);
+  box-shadow: 0 0 0 2px var(--vl-cyan);
+}
+.vl-idcard-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--vl-line);
+}
+.vl-idcard-row:last-of-type {
+  border-bottom: 0;
+}
+.vl-idcard-row > :first-child {
+  white-space: nowrap;
+}
+
+/* Réglages de l'athlète : champs, date et bouton sur une seule ligne quand la place le permet */
+.vl-thr-row > .mantine-TextInput-root {
+  flex: 1 1 120px;
+  min-width: 110px;
 }

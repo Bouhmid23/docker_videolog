@@ -44,6 +44,15 @@ export function PmcChart({ items }: PmcChartProps) {
         {
           stroke: "#6b7280",
           grid: { stroke: "#1f2937", width: 1 },
+          space: 70,
+          // Dates à la française : jour/mois (uPlot affiche mois/jour par défaut)
+          values: (_u, splits) =>
+            splits.map((t) => {
+              const d = new Date(t * 1000);
+              const dd = String(d.getUTCDate()).padStart(2, "0");
+              const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+              return `${dd}/${mm}`;
+            }),
         },
         {
           stroke: "#98a3b0",
