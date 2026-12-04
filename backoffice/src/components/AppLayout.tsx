@@ -11,6 +11,7 @@ import {
   NavLink,
   Popover,
   ScrollArea,
+  Select,
   Avatar,
   Menu,
   Text,
@@ -331,6 +332,28 @@ export function AppLayout() {
       </AppShell.Header>
 
       <AppShell.Navbar p="md" className="vl-navbar">
+        {me && me.memberships.length > 1 && (
+          <AppShell.Section mb="sm">
+            <Select
+              label="Organisation"
+              aria-label="Changer d'organisation"
+              size="sm"
+              allowDeselect={false}
+              checkIconPosition="right"
+              value={activeMembership?.org_id ?? null}
+              onChange={(v) => {
+                if (v) {
+                  setActiveOrgId(v);
+                  close();
+                }
+              }}
+              data={me.memberships.map((m) => ({
+                value: m.org_id,
+                label: m.organization?.name ?? m.org_id,
+              }))}
+            />
+          </AppShell.Section>
+        )}
         <AppShell.Section grow component={ScrollArea} mx="-md" px="md">
           <Stack gap={4}>
             {navItems

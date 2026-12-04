@@ -61,6 +61,10 @@ export function getAthleteStatus(a: CoachOverviewRow): AthleteStatus {
 
 const ORDER: Record<AthleteStatusKind, number> = { overload: 0, watch: 1, no_data: 2, ok: 3 };
 
+export function statusPriority(a: CoachOverviewRow): number {
+  return ORDER[getAthleteStatus(a).kind];
+}
+
 export function sortByPriority(rows: CoachOverviewRow[]): CoachOverviewRow[] {
-  return [...rows].sort((x, y) => ORDER[getAthleteStatus(x).kind] - ORDER[getAthleteStatus(y).kind]);
+  return [...rows].sort((x, y) => statusPriority(x) - statusPriority(y));
 }
