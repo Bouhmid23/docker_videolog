@@ -864,9 +864,19 @@ export function CalendarPage() {
                   {view === "week" ? "Cette semaine" : "Ce mois-ci"} : {fmtDur(doneSec)} faites sur {fmtDur(plannedSec)} prévues
                 </Text>
                 {plannedEffort && (
-                  <Text size="xs" fw={700} c={plannedEffort.color}>
-                    {plannedEffort.label}
-                  </Text>
+                  <Tooltip
+                    withArrow
+                    multiline
+                    w={230}
+                    label={`Difficulté moyenne des séances planifiées ${view === "week" ? "cette semaine" : "ce mois-ci"}.`}
+                  >
+                    <Text size="xs" c="dimmed" style={{ cursor: "help" }}>
+                      Difficulté prévue :{" "}
+                      <Text span fw={700} c={plannedEffort.color} inherit>
+                        {plannedEffort.label}
+                      </Text>
+                    </Text>
+                  </Tooltip>
                 )}
               </Group>
               <Progress value={donePct} size="sm" radius="xl" color="teal" />
