@@ -604,6 +604,8 @@ export function CalendarPage() {
     onSuccess: () => {
       refresh();
       closeGoal();
+      setListKind(null);
+      setGoalDetail(null);
       setGoalTitle("");
       setGoalNotes("");
       showDate(goalDate);
