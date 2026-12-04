@@ -344,12 +344,14 @@ export function CalendarPage() {
     queryFn: () => apiFetch<{ items: GoalItem[] }>(`/v1/orgs/${orgId}/goals?pending_result=true`),
     enabled: Boolean(orgId && isStaff),
   });
-  const pendingGoals = pendingGoalsData?.items ?? [];
+  const allPendingGoals = pendingGoalsData?.items ?? [];
   const effectiveUid = isStaff
     ? athletes.some((a) => a.uid === selectedUid)
       ? selectedUid
       : (athletes[0]?.uid ?? "")
     : (me?.uid ?? "");
+  /* Comme les séances : seulement ceux du sportif affiché (le tableau de bord montre tout le club) */
+  const pendingGoals = allPendingGoals.filter((g) => g.uid === effectiveUid);
   const selectedAthlete = athletes.find((a) => a.uid === effectiveUid);
   const selectedName = isStaff ? (selectedAthlete ? memberName(selectedAthlete) : "") : "";
 
