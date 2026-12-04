@@ -11,6 +11,7 @@ import {
   Stack,
   Text,
   Title,
+  Tooltip,
 } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
@@ -104,6 +105,8 @@ export function MembersPage() {
     },
   });
 
+  const groupNames = new Map((groupsData?.groups ?? []).map((g) => [g.id, g.name]));
+
   const memberName = (m: OrgMember) =>
     m.first_name || m.last_name ? `${m.first_name ?? ""} ${m.last_name ?? ""}`.trim() : (m.email ?? m.uid);
 
@@ -140,6 +143,44 @@ export function MembersPage() {
       cell: ({ row }) => <Badge variant="light" color={ROLE_COLORS[row.original.role] ?? "gray"}>
           {ROLE_LABELS[row.original.role] ?? row.original.role}
         </Badge>,
+    },
+    {
+      id: "groups",
+      header: "Groupes",
+      enableSorting: false,
+      accessorFn: (m) =>
+        (m.group_ids ?? [])
+          .map((id) => groupNames.get(id) ?? "")
+          .filter(Boolean)
+          .join(" "),
+      cell: ({ row }) => {
+        const names = (row.original.group_ids ?? [])
+          .map((id) => groupNames.get(id))
+          .filter((n): n is string => Boolean(n));
+        if (names.length === 0) {
+          return (
+            <Text size="xs" c="dimmed">
+              Aucun groupe
+            </Text>
+          );
+        }
+        return (
+          <Group gap={4} wrap="nowrap">
+            {names.slice(0, 2).map((n) => (
+              <Badge key={n} color="grape" variant="light">
+                {n}
+              </Badge>
+            ))}
+            {names.length > 2 && (
+              <Tooltip label={names.slice(2).join(", ")} withArrow>
+                <Badge color="gray" variant="light">
+                  +{names.length - 2}
+                </Badge>
+              </Tooltip>
+            )}
+          </Group>
+        );
+      },
     },
     {
       id: "sports",
@@ -225,7 +266,9 @@ export function MembersPage() {
       },
     },
   ];
-  const visibleColumns = columns.filter((c) => isAdmin || c.id !== "actions");
+  const visibleColumns = columns.filter(
+    (c) => (isAdmin || c.id !== "actions") && (orgType === "club" || c.id !== "groups")
+  );
 
   return (
     <Stack gap="md">
