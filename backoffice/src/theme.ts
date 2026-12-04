@@ -136,6 +136,10 @@ export const videologTheme = createTheme({
       defaultProps: {
         radius: "xl",
       },
+      styles: {
+        root: { maxWidth: "none", flexShrink: 0 },
+        label: { overflow: "visible", textOverflow: "clip" },
+      },
     },
   },
 });

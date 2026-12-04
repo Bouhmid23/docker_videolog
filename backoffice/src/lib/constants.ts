@@ -287,6 +287,23 @@ export const ROLE_LABELS: Record<string, string> = {
   athlete: "Athlète",
 };
 
+/** Couleur du badge selon le rôle. */
+export const ROLE_COLORS: Record<string, string> = {
+  owner: "grape",
+  admin: "orange",
+  coach: "cyan",
+  athlete: "teal",
+};
+
+/** Couleur du badge selon le niveau sportif. */
+export function levelColor(level: string | null | undefined): string {
+  const l = (level ?? "").toLowerCase();
+  if (l.startsWith("élite") || l.startsWith("elite")) return "red";
+  if (l.startsWith("national")) return "grape";
+  if (l.startsWith("compétition") || l.startsWith("competition")) return "blue";
+  return "teal";
+}
+
 export function computeAge(birthDateIso: string): number | null {
   if (!birthDateIso) return null;
   const parts = birthDateIso.split("-").map(Number);

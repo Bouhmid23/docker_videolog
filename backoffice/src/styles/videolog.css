@@ -265,3 +265,24 @@ body {
     transform: none;
   }
 }
+
+/* Lignes de tableau : survol avec liseré bleu à gauche */
+.vl-dt tbody tr > td:first-child {
+  box-shadow: inset 2px 0 0 transparent;
+  transition: box-shadow 0.15s ease;
+}
+.vl-dt tbody tr:hover > td:first-child {
+  box-shadow: inset 2px 0 0 var(--vl-cyan);
+}
+
+/* Colonne Actions toujours visible à droite quand le tableau défile */
+.vl-dt .vl-dt-sticky {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  background: var(--vl-panel);
+  white-space: nowrap;
+}
+.vl-dt tbody tr:hover > .vl-dt-sticky {
+  background: #14232f;
+}

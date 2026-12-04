@@ -18,11 +18,11 @@ import {
 import { useDisclosure } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, Trash2, UserPlus } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Check, Copy, Pencil, Trash2, UserPlus } from "lucide-react";
+import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../../auth/AuthProvider";
 import { ApiError, apiFetch } from "../../lib/api";
-import { ROLE_LABELS, formatSportLabel } from "../../lib/constants";
+import { ROLE_COLORS, ROLE_LABELS, formatSportLabel, levelColor } from "../../lib/constants";
 import type { ColumnDef } from "@tanstack/react-table";
 import { DataTable } from "../../components/ui/DataTable";
 import { ListSkeleton } from "../../components/ui/Skeletons";
@@ -37,6 +37,7 @@ export function MembersPage() {
   const myRole = activeMembership?.role ?? "athlete";
   const isAdmin = myRole === "owner" || myRole === "admin";
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
 
   const [roleFilter, setRoleFilter] = useState<string | null>(null);
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
@@ -163,21 +164,32 @@ export function MembersPage() {
       accessorFn: (m) => memberName(m),
       cell: ({ row }) =>
         row.original.role === "athlete" ? (
-          <Anchor component={Link} to={`/app/athletes/${row.original.uid}`} fw={500}>
+          <Anchor component={Link} to={`/app/athletes/${row.original.uid}`} fw={500} style={{ whiteSpace: "nowrap" }}>
             {memberName(row.original)}
           </Anchor>
         ) : (
-          <Text size="sm" fw={500}>
+          <Text size="sm" fw={500} style={{ whiteSpace: "nowrap" }}>
             {memberName(row.original)}
           </Text>
         ),
     },
-    { id: "email", header: "E-mail", accessorFn: (m) => m.email ?? "—" },
+    {
+      id: "email",
+      header: "E-mail",
+      accessorFn: (m) => m.email ?? "—",
+      cell: ({ row }) => (
+        <Text size="sm" maw={220} truncate title={row.original.email ?? undefined}>
+          {row.original.email ?? "—"}
+        </Text>
+      ),
+    },
     {
       id: "role",
       header: "Rôle",
       accessorFn: (m) => ROLE_LABELS[m.role] ?? m.role,
-      cell: ({ row }) => <Badge variant="light">{ROLE_LABELS[row.original.role] ?? row.original.role}</Badge>,
+      cell: ({ row }) => <Badge variant="light" color={ROLE_COLORS[row.original.role] ?? "gray"}>
+          {ROLE_LABELS[row.original.role] ?? row.original.role}
+        </Badge>,
     },
     {
       id: "sports",
@@ -194,19 +206,26 @@ export function MembersPage() {
         return m.role !== "athlete" && m.coach_profile?.sports && m.coach_profile.sports.length > 0 ? (
           <Group gap={4} wrap="wrap">
             {m.coach_profile.sports.map((s) => (
-              <Badge key={s.sport} color="cyan" variant="light">
+              <Badge key={s.sport} color={levelColor(s.level)} variant="light">
                 {formatSportLabel(s.sport)} · {s.level}
               </Badge>
             ))}
           </Group>
         ) : m.has_athlete_profile ? (
-          <Badge color="teal" variant="light">
-            {formatSportLabel(m.sport ?? "")} · {m.level}
-          </Badge>
+          m.sport ? (
+            <Badge color={levelColor(m.level)} variant="light">
+              {formatSportLabel(m.sport)}
+              {m.level ? ` · ${m.level}` : ""}
+            </Badge>
+          ) : (
+            <Badge color="gray" variant="outline">
+              Sport non renseigné
+            </Badge>
+          )
         ) : (
-          <Text size="xs" c="dimmed">
-            Non renseigné
-          </Text>
+          <Badge color="gray" variant="outline">
+            Profil non renseigné
+          </Badge>
         );
       },
     },
@@ -218,11 +237,12 @@ export function MembersPage() {
       cell: ({ row }) => {
         const m = row.original;
         return (
-          <Group gap="xs">
+          <Group gap="xs" wrap="nowrap" onClick={(e) => e.stopPropagation()}>
             {orgType === "club" && (
               <Button
-                size="xs"
-                variant="subtle"
+                size="compact-sm"
+                variant="light"
+                leftSection={<Pencil size={13} />}
                 onClick={() => {
                   setEditMember(m);
                   setEditRole(m.role);
@@ -236,7 +256,8 @@ export function MembersPage() {
               <ActionIcon
                 aria-label="Retirer ce membre"
                 color="red"
-                variant="subtle"
+                variant="light"
+                size="md"
                 onClick={() =>
                   confirmAction({
                     title: "Retirer ce membre",
@@ -265,30 +286,6 @@ export function MembersPage() {
         </Button>
       </Group>
 
-      <Group>
-        <Select
-          placeholder="Tous les rôles"
-          clearable
-          value={roleFilter}
-          onChange={setRoleFilter}
-          data={[
-            { value: "owner", label: "Propriétaire" },
-            { value: "admin", label: "Administrateur" },
-            { value: "coach", label: "Coach" },
-            { value: "athlete", label: "Athlète" },
-          ]}
-        />
-        {orgType === "club" && (
-          <Select
-            placeholder="Tous les groupes"
-            clearable
-            value={groupFilter}
-            onChange={setGroupFilter}
-            data={groupOptions}
-          />
-        )}
-      </Group>
-
       <Paper withBorder radius="md" p={0}>
         {!membersData ? (
           <ListSkeleton />
@@ -297,14 +294,50 @@ export function MembersPage() {
             data={membersData.members}
             columns={visibleColumns}
             searchPlaceholder="Rechercher un membre"
+            pageSize={10}
+            minWidth={560}
+            onRowClick={(m) => {
+              if (m.role === "athlete") navigate(`/app/athletes/${m.uid}`);
+            }}
+            toolbar={
+              <>
+                <Select
+                  size="xs"
+                  w={160}
+                  aria-label="Filtrer par rôle"
+                  placeholder="Tous les rôles"
+                  clearable
+                  value={roleFilter}
+                  onChange={setRoleFilter}
+                  data={[
+                    { value: "owner", label: "Propriétaire" },
+                    { value: "admin", label: "Administrateur" },
+                    { value: "coach", label: "Coach" },
+                    { value: "athlete", label: "Athlète" },
+                  ]}
+                />
+                {orgType === "club" && (
+                  <Select
+                    size="xs"
+                    w={160}
+                    aria-label="Filtrer par groupe"
+                    placeholder="Tous les groupes"
+                    clearable
+                    value={groupFilter}
+                    onChange={setGroupFilter}
+                    data={groupOptions}
+                  />
+                )}
+              </>
+            }
             initialSorting={[{ id: "name", desc: false }]}
           />
         )}
       </Paper>
 
-      <Modal opened={inviteOpen} onClose={closeInvite} title="Inviter un membre">
+      <Modal opened={inviteOpen} onClose={closeInvite} title="Inviter un membre" size="sm">
         {generatedLink ? (
-          <Stack>
+          <Stack gap="sm">
             <Alert color="blue" title="Lien d'invitation prêt">
               Aucun serveur SMTP n'est configuré. Copiez ce lien et transmettez-le à la personne
               invitée (valable 7 jours).
@@ -334,7 +367,7 @@ export function MembersPage() {
               inviteMutation.mutate();
             }}
           >
-            <Stack>
+            <Stack gap="sm">
               {inviteError && <Alert color="red">{inviteError}</Alert>}
               <TextInput
                 label="Adresse e-mail"
@@ -363,9 +396,14 @@ export function MembersPage() {
                   onChange={setInviteGroups}
                 />
               )}
-              <Button type="submit" loading={inviteMutation.isPending}>
-                Créer l'invitation
-              </Button>
+              <Group justify="flex-end" mt={4}>
+                <Button variant="default" onClick={closeInvite}>
+                  Annuler
+                </Button>
+                <Button type="submit" loading={inviteMutation.isPending}>
+                  Créer l'invitation
+                </Button>
+              </Group>
             </Stack>
           </form>
         )}
@@ -374,9 +412,15 @@ export function MembersPage() {
       <Modal
         opened={Boolean(editMember)}
         onClose={() => setEditMember(null)}
-        title="Modifier le membre"
+        title={editMember ? memberName(editMember) : "Modifier le membre"}
+        size="sm"
       >
-        <Stack>
+        <Stack gap="sm">
+          {editMember?.email && (
+            <Text size="sm" c="dimmed" mt={-4}>
+              {editMember.email}
+            </Text>
+          )}
           {editMember?.role !== "owner" && orgType === "club" && (
             <Select
               label="Rôle"
@@ -397,12 +441,14 @@ export function MembersPage() {
               onChange={setEditGroups}
             />
           )}
-          <Button
-            onClick={() => updateMemberMutation.mutate()}
-            loading={updateMemberMutation.isPending}
-          >
-            Enregistrer
-          </Button>
+          <Group justify="flex-end" mt={4}>
+            <Button variant="default" onClick={() => setEditMember(null)}>
+              Annuler
+            </Button>
+            <Button onClick={() => updateMemberMutation.mutate()} loading={updateMemberMutation.isPending}>
+              Enregistrer
+            </Button>
+          </Group>
         </Stack>
       </Modal>
     </Stack>

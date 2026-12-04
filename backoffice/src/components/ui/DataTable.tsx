@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Box, Button, Checkbox, Group, Menu, Pagination, Table, Text, TextInput, UnstyledButton } from "@mantine/core";
 import {
   flexRender,
@@ -21,6 +21,8 @@ type Props<T> = {
   searchPlaceholder?: string;
   initialSorting?: SortingState;
   minWidth?: number;
+  /** Éléments (filtres…) placés dans la barre du haut, à côté de la recherche. */
+  toolbar?: ReactNode;
 };
 
 /** Tableau Videolog : tri par colonne, recherche, colonnes affichables, pagination. */
@@ -32,6 +34,7 @@ export function DataTable<T>({
   searchPlaceholder,
   initialSorting = [],
   minWidth = 640,
+  toolbar,
 }: Props<T>) {
   const [sorting, setSorting] = useState<SortingState>(initialSorting);
   const [globalFilter, setGlobalFilter] = useState("");
@@ -62,19 +65,20 @@ export function DataTable<T>({
   return (
     <Box>
       <Group justify="space-between" p="sm" gap="sm" wrap="wrap">
-        {searchPlaceholder ? (
-          <TextInput
-            size="xs"
-            w={260}
-            placeholder={searchPlaceholder}
-            aria-label={searchPlaceholder}
-            leftSection={<Search size={14} aria-hidden />}
-            value={globalFilter}
-            onChange={(e) => setGlobalFilter(e.currentTarget.value)}
-          />
-        ) : (
-          <span />
-        )}
+        <Group gap="xs" wrap="wrap">
+          {searchPlaceholder && (
+            <TextInput
+              size="xs"
+              w={220}
+              placeholder={searchPlaceholder}
+              aria-label={searchPlaceholder}
+              leftSection={<Search size={14} aria-hidden />}
+              value={globalFilter}
+              onChange={(e) => setGlobalFilter(e.currentTarget.value)}
+            />
+          )}
+          {toolbar}
+        </Group>
         <Menu shadow="md" closeOnItemClick={false} position="bottom-end">
           <Menu.Target>
             <Button size="xs" variant="default" leftSection={<Columns3 size={14} aria-hidden />}>
@@ -97,7 +101,7 @@ export function DataTable<T>({
       </Group>
 
       <Table.ScrollContainer minWidth={minWidth}>
-        <Table striped highlightOnHover={Boolean(onRowClick)}>
+        <Table striped highlightOnHover className="vl-dt">
           <Table.Thead>
             {table.getHeaderGroups().map((hg) => (
               <Table.Tr key={hg.id}>
@@ -107,6 +111,7 @@ export function DataTable<T>({
                   return (
                     <Table.Th
                       key={h.id}
+                      className={h.column.id === "actions" ? "vl-dt-sticky" : undefined}
                       aria-sort={sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : "none"}
                     >
                       {h.isPlaceholder ? null : canSort ? (
@@ -140,7 +145,7 @@ export function DataTable<T>({
                 onClick={onRowClick ? () => onRowClick(row.original) : undefined}
               >
                 {row.getVisibleCells().map((cell) => (
-                  <Table.Td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</Table.Td>
+                  <Table.Td key={cell.id} className={cell.column.id === "actions" ? "vl-dt-sticky" : undefined}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</Table.Td>
                 ))}
               </Table.Tr>
             ))}
@@ -157,17 +162,20 @@ export function DataTable<T>({
         </Table>
       </Table.ScrollContainer>
 
-      {pageCount > 1 && (
-        <Group justify="space-between" p="sm">
+      {total > 0 && (
+        <Group justify="space-between" p="sm" style={{ borderTop: "1px solid var(--vl-line)" }}>
           <Text size="xs" c="dimmed">
             {total} résultat{total > 1 ? "s" : ""}
+            {pageCount > 1 && ` · page ${table.getState().pagination.pageIndex + 1} sur ${pageCount}`}
           </Text>
-          <Pagination
-            size="sm"
-            total={pageCount}
-            value={table.getState().pagination.pageIndex + 1}
-            onChange={(p) => table.setPageIndex(p - 1)}
-          />
+          {pageCount > 1 && (
+            <Pagination
+              size="sm"
+              total={pageCount}
+              value={table.getState().pagination.pageIndex + 1}
+              onChange={(p) => table.setPageIndex(p - 1)}
+            />
+          )}
         </Group>
       )}
     </Box>
