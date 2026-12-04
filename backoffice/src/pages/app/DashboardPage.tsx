@@ -486,62 +486,10 @@ export function DashboardPage() {
     },
   ];
 
-  return (
-    <Stack gap="lg">
-      <Title order={2}>Tableau de bord</Title>
-
-      {isStaff && (
-        <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="md">
-          <KpiTile
-            icon={Users}
-            accent="#18abf8"
-            label="Athlètes actifs"
-            help="Athlètes qui ont fait au moins une séance sur les 7 derniers jours."
-            value={`${activeAthletes}`}
-            sub={`sur ${overviewAthletes.length} cette semaine`}
-            onClick={() => navigate("/app/members")}
-          />
-          <KpiTile
-            icon={CalendarCheck}
-            accent="#3ddc97"
-            label="Séances"
-            help="Séances réalisées sur les 7 derniers jours par vos athlètes, comparées aux séances prévues au calendrier."
-            value={`${doneWeek}`}
-            sub={`faite${doneWeek > 1 ? "s" : ""} · ${plannedWeek} prévue${plannedWeek > 1 ? "s" : ""}`}
-            onClick={() => navigate("/app/calendar")}
-          />
-          <KpiTile
-            icon={TriangleAlert}
-            accent={toWatch > 0 ? "#ffa94d" : "#3ddc97"}
-            label="À surveiller"
-            help="Athlètes en surcharge ou avec un signalement : fatigue, séances manquées, charge qui monte vite."
-            value={`${toWatch}`}
-            valueColor={toWatch > 0 ? "#ffa94d" : "#eef2f6"}
-            sub={toWatch > 0 ? `athlète${toWatch > 1 ? "s" : ""} à voir` : "rien à signaler"}
-            onClick={() => document.getElementById("suivi-athletes")?.scrollIntoView({ behavior: "smooth" })}
-          />
-          <KpiTile
-            icon={Video}
-            accent={liveSessions.length > 0 ? "#ff6b6b" : "#98a3b0"}
-            label="Sessions live"
-            help="Séances en direct ouvertes en ce moment, ou la prochaine planifiée."
-            value={`${liveSessions.length}`}
-            sub={
-              liveSessions.length > 0
-                ? `ouverte${liveSessions.length > 1 ? "s" : ""} en ce moment`
-                : nextSession
-                  ? `prochaine : ${parseUtc(nextSession.scheduled_at!).toLocaleString("fr-FR", { weekday: "short", hour: "2-digit", minute: "2-digit" })}`
-                  : "aucune prévue"
-            }
-            onClick={() => navigate("/app/sessions")}
-          />
-        </SimpleGrid>
-      )}
-
-      {isStaff && (
-        <div className={(todos.length > 0 ? 1 : 0) + (feedback.length > 0 ? 1 : 0) > 0 ? "vl-masonry" : undefined}>
-        {isStaff && todos.length > 0 && (
-          <Paper withBorder radius="md" p="md">
+  const todayRows = todaySessions.length + Math.min(todayWorkouts.length, MAX_TODAY_ROWS - todaySessions.length);
+  const blocks = [
+    { key: "todos", size: todos.length, el: (
+          <Paper key="todos" withBorder radius="md" p="md">
             <Title order={4} mb="sm">
               À traiter
             </Title>
@@ -562,10 +510,9 @@ export function DashboardPage() {
               ))}
             </Stack>
           </Paper>
-        )}
-
-      {isStaff && (
-        <Paper withBorder radius="md" p="md">
+    ) },
+    { key: "today", size: Math.max(todayRows, 1), el: (
+        <Paper key="today" withBorder radius="md" p="md">
           <Group justify="space-between" mb="sm">
             <Title order={4}>Aujourd&apos;hui</Title>
             <Group gap="xs">
@@ -640,10 +587,9 @@ export function DashboardPage() {
             </Stack>
           )}
         </Paper>
-      )}
-
-        {isStaff && feedback.length > 0 && (
-          <Paper withBorder radius="md" p="md">
+    ) },
+    { key: "feedback", size: Math.min(feedback.length, 3), el: (
+          <Paper key="feedback" withBorder radius="md" p="md">
             <Group justify="space-between" mb="sm">
               <Title order={4}>Retours des athlètes</Title>
               <Text size="xs" c="dimmed">
@@ -683,8 +629,73 @@ export function DashboardPage() {
               </Text>
             )}
           </Paper>
-        )}
-        </div>
+    ) },
+  ]
+    .filter((b) => (b.key === "todos" ? todos.length > 0 : b.key === "feedback" ? feedback.length > 0 : true))
+    // Le bloc le plus fourni passe en pleine largeur, les autres se partagent la ligne suivante.
+    .sort((a, b) => b.size - a.size);
+
+  return (
+    <Stack gap="lg">
+      <Title order={2}>Tableau de bord</Title>
+
+      {isStaff && (
+        <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="md">
+          <KpiTile
+            icon={Users}
+            accent="#18abf8"
+            label="Athlètes actifs"
+            help="Athlètes qui ont fait au moins une séance sur les 7 derniers jours."
+            value={`${activeAthletes}`}
+            sub={`sur ${overviewAthletes.length} cette semaine`}
+            onClick={() => navigate("/app/members")}
+          />
+          <KpiTile
+            icon={CalendarCheck}
+            accent="#3ddc97"
+            label="Séances"
+            help="Séances réalisées sur les 7 derniers jours par vos athlètes, comparées aux séances prévues au calendrier."
+            value={`${doneWeek}`}
+            sub={`faite${doneWeek > 1 ? "s" : ""} · ${plannedWeek} prévue${plannedWeek > 1 ? "s" : ""}`}
+            onClick={() => navigate("/app/calendar")}
+          />
+          <KpiTile
+            icon={TriangleAlert}
+            accent={toWatch > 0 ? "#ffa94d" : "#3ddc97"}
+            label="À surveiller"
+            help="Athlètes en surcharge ou avec un signalement : fatigue, séances manquées, charge qui monte vite."
+            value={`${toWatch}`}
+            valueColor={toWatch > 0 ? "#ffa94d" : "#eef2f6"}
+            sub={toWatch > 0 ? `athlète${toWatch > 1 ? "s" : ""} à voir` : "rien à signaler"}
+            onClick={() => document.getElementById("suivi-athletes")?.scrollIntoView({ behavior: "smooth" })}
+          />
+          <KpiTile
+            icon={Video}
+            accent={liveSessions.length > 0 ? "#ff6b6b" : "#98a3b0"}
+            label="Sessions live"
+            help="Séances en direct ouvertes en ce moment, ou la prochaine planifiée."
+            value={`${liveSessions.length}`}
+            sub={
+              liveSessions.length > 0
+                ? `ouverte${liveSessions.length > 1 ? "s" : ""} en ce moment`
+                : nextSession
+                  ? `prochaine : ${parseUtc(nextSession.scheduled_at!).toLocaleString("fr-FR", { weekday: "short", hour: "2-digit", minute: "2-digit" })}`
+                  : "aucune prévue"
+            }
+            onClick={() => navigate("/app/sessions")}
+          />
+        </SimpleGrid>
+      )}
+
+      {isStaff && (
+        <Stack gap="md">
+          {blocks[0].el}
+          {blocks.length > 1 && (
+            <SimpleGrid cols={{ base: 1, md: blocks.length - 1 }} spacing="md">
+              {blocks.slice(1).map((b) => b.el)}
+            </SimpleGrid>
+          )}
+        </Stack>
       )}
 
       {isStaff && (

@@ -241,15 +241,3 @@ body {
     transform: none;
   }
 }
-
-/* Blocs du tableau de bord répartis sur deux colonnes équilibrées, sans trou */
-.vl-masonry > * {
-  break-inside: avoid;
-  margin-bottom: 16px;
-}
-@media (min-width: 62em) {
-  .vl-masonry {
-    column-count: 2;
-    column-gap: 16px;
-  }
-}
