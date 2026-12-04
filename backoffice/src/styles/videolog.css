@@ -203,3 +203,53 @@ body {
     border-radius: 0 !important;
   }
 }
+
+/* Tuiles de chiffres cliquables du tableau de bord */
+.vl-tile {
+  cursor: pointer;
+  transition: transform 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+.vl-tile:hover,
+.vl-tile:focus-visible {
+  transform: translateY(-2px);
+  border-color: var(--tile-accent, var(--vl-cyan)) !important;
+  background: var(--vl-bg-2) !important;
+}
+.vl-tile:focus-visible {
+  outline: 2px solid var(--tile-accent, var(--vl-cyan));
+  outline-offset: 2px;
+}
+.vl-tile-arrow {
+  color: var(--vl-muted);
+  opacity: 0.5;
+  transition: opacity 0.15s ease, transform 0.15s ease, color 0.15s ease;
+}
+.vl-tile:hover .vl-tile-arrow,
+.vl-tile:focus-visible .vl-tile-arrow {
+  opacity: 1;
+  color: var(--tile-accent, var(--vl-cyan));
+  transform: translate(2px, -2px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .vl-tile,
+  .vl-tile-arrow {
+    transition: none;
+  }
+  .vl-tile:hover,
+  .vl-tile:focus-visible,
+  .vl-tile:hover .vl-tile-arrow {
+    transform: none;
+  }
+}
+
+/* Blocs du tableau de bord répartis sur deux colonnes équilibrées, sans trou */
+.vl-masonry > * {
+  break-inside: avoid;
+  margin-bottom: 16px;
+}
+@media (min-width: 62em) {
+  .vl-masonry {
+    column-count: 2;
+    column-gap: 16px;
+  }
+}

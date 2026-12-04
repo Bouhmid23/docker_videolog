@@ -7,11 +7,14 @@ import {
   SimpleGrid,
   Stack,
   Text,
+  ThemeIcon,
   Title,
   Tooltip,
 } from "@mantine/core";
-import { useQuery } from "@tanstack/react-query";
+import { ArrowUpRight, CalendarCheck, TriangleAlert, Users, Video } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
+import type { LucideIcon } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../auth/AuthProvider";
 import { TrendLine } from "../../components/dashboard/TrendLine";
@@ -28,16 +31,85 @@ import type {
   CalendarResponse,
   CoachOverviewRow,
   InvitationItem,
-  OrgMember,
+  NotificationItem,
   SessionItem,
 } from "../../types";
 
+/** L'API renvoie des dates UTC sans « Z » : sans ce correctif le navigateur les lit en heure locale. */
+function parseUtc(iso: string): Date {
+  return new Date(/(Z|[+-]\d{2}:?\d{2})$/.test(iso) ? iso : `${iso}Z`);
+}
+
+const MAX_TODAY_ROWS = 6;
+
+function KpiTile({
+  icon: Icon,
+  accent,
+  label,
+  help,
+  value,
+  sub,
+  valueColor = "#eef2f6",
+  onClick,
+}: {
+  icon: LucideIcon;
+  accent: string;
+  label: string;
+  help: string;
+  value: string;
+  sub: string;
+  valueColor?: string;
+  onClick: () => void;
+}) {
+  return (
+    <Card
+      withBorder
+      radius="md"
+      p="sm"
+      className="vl-card vl-tile"
+      style={{ ["--tile-accent" as string]: accent }}
+      role="link"
+      tabIndex={0}
+      aria-label={`${label} : ${value} ${sub}`}
+      onClick={onClick}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onClick();
+        }
+      }}
+    >
+      <Group justify="space-between" align="center" wrap="nowrap" gap="xs">
+        <Group gap="sm" wrap="nowrap" align="center" style={{ minWidth: 0 }}>
+          <ThemeIcon variant="light" size={38} radius="md" style={{ color: accent, backgroundColor: `${accent}22`, flexShrink: 0 }}>
+            <Icon size={20} aria-hidden />
+          </ThemeIcon>
+          <Text size="xs" c="#98a3b0" tt="uppercase" fw={700} lh={1.25} style={{ letterSpacing: "0.04em" }}>
+            {label}
+            <span onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+              <Help text={help} />
+            </span>
+          </Text>
+        </Group>
+        <ArrowUpRight size={18} className="vl-tile-arrow" aria-hidden style={{ flexShrink: 0, alignSelf: "flex-start" }} />
+      </Group>
+      <Text className="vl-kpi" fz={34} fw={700} mt="sm" c={valueColor} lh={1} ta="center">
+        {value}
+      </Text>
+      <Text size="xs" c="dimmed" mt={6} lineClamp={2} ta="center">
+        {sub}
+      </Text>
+    </Card>
+  );
+}
+
 export function DashboardPage() {
-  const { activeMembership } = useAuth();
+  const { me, activeMembership } = useAuth();
   const orgId = activeMembership?.org_id;
   const role = activeMembership?.role ?? "athlete";
   const isStaff = role === "owner" || role === "admin" || role === "coach";
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
 
   const { data: overviewData } = useQuery({
     queryKey: ["coach-overview", orgId],
@@ -55,14 +127,27 @@ export function DashboardPage() {
       apiFetch<CalendarResponse>(
         `/v1/orgs/${orgId}/calendar?from=${todayIso}&to=${todayIso}`
       ),
-    enabled: Boolean(orgId && !isStaff),
+    enabled: Boolean(orgId),
   });
 
-  const { data: membersData } = useQuery({
-    queryKey: ["members", orgId],
-    queryFn: () => apiFetch<{ members: OrgMember[]; count: number }>(`/v1/orgs/${orgId}/members`),
-    enabled: Boolean(orgId && isStaff),
+  // Retours des athlètes : commentaires non lus (mêmes données que la cloche).
+  const { data: notifsData } = useQuery<{ items: NotificationItem[]; unread_count: number }>({
+    queryKey: ["my-notifications", me?.uid],
+    queryFn: () =>
+      apiFetch<{ items: NotificationItem[]; unread_count: number }>("/v1/me/notifications"),
+    enabled: Boolean(me?.uid && isStaff),
+    refetchInterval: 30000,
   });
+  const markRead = useMutation({
+    mutationFn: (id: string) => apiFetch(`/v1/me/notifications/${id}/read`, { method: "POST" }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["my-notifications"] }),
+  });
+  const feedback = (notifsData?.items ?? []).filter(
+    (n) =>
+      !n.read &&
+      (n.type === "activity_comment" || n.type === "workout_comment") &&
+      (!n.org_id || n.org_id === orgId)
+  );
 
   const { data: invitesData } = useQuery({
     queryKey: ["invitations", orgId],
@@ -85,14 +170,159 @@ export function DashboardPage() {
     enabled: Boolean(orgId && isStaff),
   });
   const pendingRequests = requestsData?.pending_count ?? 0;
+  // « Ouverte maintenant » : pas terminée, joignable, et déjà commencée (ou sur le point de l'être).
   const liveSessions = (sessionsData?.sessions ?? []).filter(
-    (x) => !x.finished && x.joinable !== false
+    (x) =>
+      !x.finished &&
+      x.joinable !== false &&
+      (x.count > 0 ||
+        x.recording ||
+        !x.scheduled_at ||
+        parseUtc(x.scheduled_at).getTime() - Date.now() <= 30 * 60 * 1000)
   );
 
-  const athletesCount =
-    membersData?.members.filter((m) => m.role === "athlete").length ?? 0;
+  // Chiffres de la semaine (tuiles) et séances du jour.
+  const overviewAthletes = overviewData?.athletes ?? [];
+  const activeAthletes = overviewAthletes.filter((a) => (a.activities_7d ?? 0) > 0).length;
+  const doneWeek = overviewAthletes.reduce((n, a) => n + (a.activities_7d ?? 0), 0);
+  const plannedWeek = overviewAthletes.reduce((n, a) => n + (a.planned_7d ?? 0), 0);
+  const toWatch = overviewAthletes.filter((a) => {
+    const k = getAthleteStatus(a).kind;
+    return k === "overload" || k === "watch";
+  }).length;
+  const nowMs = Date.now();
+  const nextSession = (sessionsData?.sessions ?? [])
+    .filter((x) => !x.finished && x.scheduled_at && parseUtc(x.scheduled_at).getTime() > nowMs)
+    .sort((x, y) => parseUtc(x.scheduled_at!).getTime() - parseUtc(y.scheduled_at!).getTime())[0];
+  const athleteNames = new Map(overviewAthletes.map((a) => [a.uid, a.name]));
+  const todayWorkouts = [...(todayCal?.planned_workouts ?? [])].sort((x, y) =>
+    (x.start_time ?? "99:99").localeCompare(y.start_time ?? "99:99")
+  );
   const pendingInvites =
     invitesData?.invitations.filter((i) => i.status === "pending").length ?? 0;
+
+  const scrollToTable = () =>
+    document.getElementById("suivi-athletes")?.scrollIntoView({ behavior: "smooth" });
+  const namesOf = (rows: CoachOverviewRow[]) => {
+    const n = rows.map((a) => a.name);
+    return n.length <= 2 ? n.join(" et ") : `${n[0]}, ${n[1]} et ${n.length - 2} autre${n.length - 2 > 1 ? "s" : ""}`;
+  };
+  const openAthleteOrTable = (rows: CoachOverviewRow[]) =>
+    rows.length === 1 ? navigate(`/app/athletes/${rows[0].uid}`) : scrollToTable();
+  const overloaded = overviewAthletes.filter((a) => getAthleteStatus(a).kind === "overload");
+  const tired = overviewAthletes.filter((a) => a.flags.includes("high_fatigue"));
+  const missed = overviewAthletes.filter((a) => (a.missed_workouts_7d ?? 0) > 0);
+  const missedTotal = missed.reduce((n, a) => n + (a.missed_workouts_7d ?? 0), 0);
+  const noThresholds = overviewAthletes.filter(
+    (a) => a.has_thresholds === false && getAthleteStatus(a).kind !== "no_data"
+  );
+  const plural = (n: number, one: string, many: string) => (n > 1 ? many : one);
+
+  type Todo = { key: string; node: React.ReactNode; label: string; color?: string; onClick: () => void };
+  const todos: Todo[] = [];
+  if (pendingRequests > 0)
+    todos.push({
+      key: "requests",
+      node: (
+        <>
+          <strong>{pendingRequests}</strong> demande{plural(pendingRequests, "", "s")} d&apos;adhésion en attente
+        </>
+      ),
+      label: "Traiter",
+      onClick: () => navigate("/app/invitations?tab=requests"),
+    });
+  if (overloaded.length > 0)
+    todos.push({
+      key: "overload",
+      node: (
+        <>
+          <strong>{namesOf(overloaded)}</strong> {plural(overloaded.length, "est", "sont")} très fatigué
+          {plural(overloaded.length, "", "s")} : pensez à alléger les prochaines séances
+        </>
+      ),
+      label: "Voir",
+      color: "red",
+      onClick: () => openAthleteOrTable(overloaded),
+    });
+  if (tired.length > 0)
+    todos.push({
+      key: "tired",
+      node: (
+        <>
+          <strong>{namesOf(tired)}</strong> {plural(tired.length, "a", "ont")} signalé de la fatigue ou un mauvais
+          sommeil
+        </>
+      ),
+      label: "Voir",
+      color: "orange",
+      onClick: () => openAthleteOrTable(tired),
+    });
+  if (missedTotal > 0)
+    todos.push({
+      key: "missed",
+      node: (
+        <>
+          <strong>
+            {missedTotal} séance{plural(missedTotal, "", "s")}
+          </strong>{" "}
+          prévue{plural(missedTotal, "", "s")} non faite{plural(missedTotal, "", "s")} cette semaine ({namesOf(missed)})
+        </>
+      ),
+      label: "Voir",
+      color: "orange",
+      onClick: () => openAthleteOrTable(missed),
+    });
+  if (noThresholds.length > 0)
+    todos.push({
+      key: "thresholds",
+      node: (
+        <>
+          <strong>{namesOf(noThresholds)}</strong> : seuils à renseigner, sinon l&apos;estimation de l&apos;effort est peu
+          fiable
+        </>
+      ),
+      label: "Renseigner",
+      color: "gray",
+      onClick: () => openAthleteOrTable(noThresholds),
+    });
+  if (pendingInvites > 0)
+    todos.push({
+      key: "invites",
+      node: (
+        <>
+          <strong>{pendingInvites}</strong> invitation{plural(pendingInvites, "", "s")} envoyée
+          {plural(pendingInvites, "", "s")}, pas encore acceptée{plural(pendingInvites, "", "s")}
+        </>
+      ),
+      label: "Voir",
+      color: "gray",
+      onClick: () => navigate("/app/invitations"),
+    });
+  liveSessions.slice(0, 3).forEach((x) =>
+    todos.push({
+      key: `live-${x.room_name}`,
+      node: (
+        <>
+          Session <strong>{x.title || x.room_name}</strong> {x.recording ? "(enregistrement en cours)" : "ouverte"}
+        </>
+      ),
+      label: "Rejoindre",
+      color: "cyan",
+      onClick: () => navigate(`/app/live/${encodeURIComponent(x.room_name)}`),
+    })
+  );
+
+  const todayDone = todayWorkouts.filter((w) => w.status === "done" || w.status === "partial").length;
+  const todaySessions = (sessionsData?.sessions ?? []).filter(
+    (x) => !x.finished && x.scheduled_at && x.scheduled_at.slice(0, 10) === todayIso
+  );
+  const WORKOUT_STATUS: Record<string, { label: string; color: string }> = {
+    planned: { label: "À faire", color: "gray" },
+    done: { label: "Faite", color: "teal" },
+    partial: { label: "Partielle", color: "orange" },
+    missed: { label: "Manquée", color: "red" },
+  };
+
 
   const athleteRows = overviewData?.athletes ?? [];
   const athleteColumns: ColumnDef<CoachOverviewRow, unknown>[] = [
@@ -210,7 +440,7 @@ export function DashboardPage() {
       accessorFn: (s) => s.scheduled_at || s.created_at || "",
       cell: ({ row }) => {
         const iso = row.original.scheduled_at || row.original.created_at;
-        return <Text size="xs">{iso ? new Date(iso).toLocaleDateString("fr-FR") : "—"}</Text>;
+        return <Text size="xs">{iso ? parseUtc(iso).toLocaleDateString("fr-FR") : "—"}</Text>;
       },
     },
     {
@@ -260,53 +490,205 @@ export function DashboardPage() {
     <Stack gap="lg">
       <Title order={2}>Tableau de bord</Title>
 
-      {isStaff && (pendingRequests > 0 || pendingInvites > 0 || liveSessions.length > 0) && (
-        <Paper withBorder radius="md" p="md">
-          <Title order={4} mb="sm">
-            À traiter
-          </Title>
-          <Stack gap="xs">
-            {pendingRequests > 0 && (
-              <Group justify="space-between">
-                <Text size="sm">
-                  <strong>{pendingRequests}</strong> demande{pendingRequests > 1 ? "s" : ""} d&apos;adhésion en attente
-                </Text>
-                <Button size="compact-sm" variant="light" onClick={() => navigate("/app/invitations?tab=requests")}>
-                  Traiter
-                </Button>
-              </Group>
-            )}
-            {pendingInvites > 0 && (
-              <Group justify="space-between">
-                <Text size="sm">
-                  <strong>{pendingInvites}</strong> invitation{pendingInvites > 1 ? "s" : ""} envoyée{pendingInvites > 1 ? "s" : ""}, pas encore acceptée{pendingInvites > 1 ? "s" : ""}
-                </Text>
-                <Button size="compact-sm" variant="subtle" onClick={() => navigate("/app/invitations")}>
-                  Voir
-                </Button>
-              </Group>
-            )}
-            {liveSessions.slice(0, 3).map((x) => (
-              <Group key={x.room_name} justify="space-between">
-                <Text size="sm">
-                  Session <strong>{x.title || x.room_name}</strong> {x.recording ? "(enregistrement en cours)" : "ouverte"}
-                </Text>
-                <Button
-                  size="compact-sm"
-                  variant="light"
-                  color="cyan"
-                  onClick={() => navigate(`/app/live/${encodeURIComponent(x.room_name)}`)}
-                >
-                  Rejoindre
-                </Button>
-              </Group>
-            ))}
-          </Stack>
-        </Paper>
+      {isStaff && (
+        <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="md">
+          <KpiTile
+            icon={Users}
+            accent="#18abf8"
+            label="Athlètes actifs"
+            help="Athlètes qui ont fait au moins une séance sur les 7 derniers jours."
+            value={`${activeAthletes}`}
+            sub={`sur ${overviewAthletes.length} cette semaine`}
+            onClick={() => navigate("/app/members")}
+          />
+          <KpiTile
+            icon={CalendarCheck}
+            accent="#3ddc97"
+            label="Séances"
+            help="Séances réalisées sur les 7 derniers jours par vos athlètes, comparées aux séances prévues au calendrier."
+            value={`${doneWeek}`}
+            sub={`faite${doneWeek > 1 ? "s" : ""} · ${plannedWeek} prévue${plannedWeek > 1 ? "s" : ""}`}
+            onClick={() => navigate("/app/calendar")}
+          />
+          <KpiTile
+            icon={TriangleAlert}
+            accent={toWatch > 0 ? "#ffa94d" : "#3ddc97"}
+            label="À surveiller"
+            help="Athlètes en surcharge ou avec un signalement : fatigue, séances manquées, charge qui monte vite."
+            value={`${toWatch}`}
+            valueColor={toWatch > 0 ? "#ffa94d" : "#eef2f6"}
+            sub={toWatch > 0 ? `athlète${toWatch > 1 ? "s" : ""} à voir` : "rien à signaler"}
+            onClick={() => document.getElementById("suivi-athletes")?.scrollIntoView({ behavior: "smooth" })}
+          />
+          <KpiTile
+            icon={Video}
+            accent={liveSessions.length > 0 ? "#ff6b6b" : "#98a3b0"}
+            label="Sessions live"
+            help="Séances en direct ouvertes en ce moment, ou la prochaine planifiée."
+            value={`${liveSessions.length}`}
+            sub={
+              liveSessions.length > 0
+                ? `ouverte${liveSessions.length > 1 ? "s" : ""} en ce moment`
+                : nextSession
+                  ? `prochaine : ${parseUtc(nextSession.scheduled_at!).toLocaleString("fr-FR", { weekday: "short", hour: "2-digit", minute: "2-digit" })}`
+                  : "aucune prévue"
+            }
+            onClick={() => navigate("/app/sessions")}
+          />
+        </SimpleGrid>
       )}
 
       {isStaff && (
+        <div className={(todos.length > 0 ? 1 : 0) + (feedback.length > 0 ? 1 : 0) > 0 ? "vl-masonry" : undefined}>
+        {isStaff && todos.length > 0 && (
+          <Paper withBorder radius="md" p="md">
+            <Title order={4} mb="sm">
+              À traiter
+            </Title>
+            <Stack gap="xs">
+              {todos.map((t) => (
+                <Group key={t.key} justify="space-between" wrap="nowrap" align="center">
+                  <Text size="sm">{t.node}</Text>
+                  <Button
+                    size="compact-sm"
+                    variant="light"
+                    color={t.color ?? "blue"}
+                    style={{ flexShrink: 0 }}
+                    onClick={t.onClick}
+                  >
+                    {t.label}
+                  </Button>
+                </Group>
+              ))}
+            </Stack>
+          </Paper>
+        )}
+
+      {isStaff && (
         <Paper withBorder radius="md" p="md">
+          <Group justify="space-between" mb="sm">
+            <Title order={4}>Aujourd&apos;hui</Title>
+            <Group gap="xs">
+              {todayWorkouts.length > 0 && (
+                <Text size="xs" c="dimmed">
+                  {todayDone} faite{todayDone > 1 ? "s" : ""} sur {todayWorkouts.length} prévue
+                  {todayWorkouts.length > 1 ? "s" : ""}
+                </Text>
+              )}
+              <Button size="compact-xs" variant="subtle" onClick={() => navigate("/app/calendar")}>
+                Calendrier
+              </Button>
+            </Group>
+          </Group>
+          {todayWorkouts.length === 0 && todaySessions.length === 0 ? (
+            <Text size="sm" c="dimmed">
+              Rien de prévu aujourd&apos;hui. Planifiez une séance depuis le calendrier.
+            </Text>
+          ) : (
+            <Stack gap={6}>
+              {todaySessions.map((x) => (
+                <Group
+                  key={x.room_name}
+                  justify="space-between"
+                  wrap="nowrap"
+                  p="xs"
+                  style={{ border: "1px solid #232b35", borderRadius: 6, cursor: "pointer" }}
+                  onClick={() => navigate(`/app/sessions/${x.room_name}`)}
+                >
+                  <Group gap="xs" wrap="nowrap">
+                    <Badge color="cyan" variant="light">
+                      {parseUtc(x.scheduled_at!).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}
+                    </Badge>
+                    <Text size="sm" fw={600}>
+                      Session live : {x.title || x.room_name}
+                    </Text>
+                  </Group>
+                </Group>
+              ))}
+              {todayWorkouts.slice(0, MAX_TODAY_ROWS - todaySessions.length).map((w) => {
+                const st = WORKOUT_STATUS[w.status] ?? WORKOUT_STATUS.planned;
+                return (
+                  <Group
+                    key={w.id}
+                    justify="space-between"
+                    wrap="nowrap"
+                    p="xs"
+                    style={{ border: "1px solid #232b35", borderRadius: 6, cursor: "pointer" }}
+                    onClick={() => navigate(`/app/athletes/${w.uid}`)}
+                  >
+                    <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
+                      {w.start_time && <Badge color="gray">{w.start_time}</Badge>}
+                      <Text size="sm" fw={600} truncate>
+                        {athleteNames.get(w.uid) ?? "Athlète"}
+                      </Text>
+                      <Text size="sm" c="dimmed" truncate>
+                        {w.title}
+                      </Text>
+                    </Group>
+                    <Badge color={st.color} variant="light" style={{ flexShrink: 0 }}>
+                      {st.label}
+                    </Badge>
+                  </Group>
+                );
+              })}
+              {todayWorkouts.length > MAX_TODAY_ROWS - todaySessions.length && (
+                <Text size="xs" c="dimmed" ta="center">
+                  + {todayWorkouts.length - (MAX_TODAY_ROWS - todaySessions.length)} autre
+                  {todayWorkouts.length - (MAX_TODAY_ROWS - todaySessions.length) > 1 ? "s" : ""} dans le calendrier
+                </Text>
+              )}
+            </Stack>
+          )}
+        </Paper>
+      )}
+
+        {isStaff && feedback.length > 0 && (
+          <Paper withBorder radius="md" p="md">
+            <Group justify="space-between" mb="sm">
+              <Title order={4}>Retours des athlètes</Title>
+              <Text size="xs" c="dimmed">
+                {feedback.length} message{plural(feedback.length, "", "s")} non lu{plural(feedback.length, "", "s")}
+              </Text>
+            </Group>
+            <Stack gap={6}>
+              {feedback.slice(0, 3).map((n) => (
+                <Group
+                  key={n.id}
+                  justify="space-between"
+                  wrap="nowrap"
+                  p="xs"
+                  style={{ border: "1px solid #232b35", borderRadius: 6, cursor: n.link ? "pointer" : "default" }}
+                  onClick={() => {
+                    markRead.mutate(n.id);
+                    if (n.link) navigate(n.link);
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <Text size="sm" fw={600} truncate>
+                      {n.title}
+                    </Text>
+                    <Text size="xs" c="dimmed" lineClamp={2}>
+                      {n.body}
+                    </Text>
+                  </div>
+                  <Button size="compact-xs" variant="light" style={{ flexShrink: 0 }}>
+                    Lire
+                  </Button>
+                </Group>
+              ))}
+            </Stack>
+            {feedback.length > 3 && (
+              <Text size="xs" c="dimmed" mt="xs">
+                + {feedback.length - 3} autre{plural(feedback.length - 3, "", "s")} dans la cloche en haut à droite.
+              </Text>
+            )}
+          </Paper>
+        )}
+        </div>
+      )}
+
+      {isStaff && (
+        <Paper withBorder radius="md" p="md" id="suivi-athletes">
           <Title order={4} mb={4}>
             Suivi des athlètes
           </Title>
@@ -337,50 +719,7 @@ export function DashboardPage() {
         </Paper>
       )}
 
-      {isStaff ? (
-        <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="md">
-          <Card
-            withBorder
-            radius="md"
-            p="md"
-            className="vl-card"
-            style={{ cursor: "pointer" }}
-            onClick={() => navigate("/app/members")}
-          >
-            <Text size="xs" c="#98a3b0" tt="uppercase" fw={700} style={{ letterSpacing: "0.08em" }}>
-              Membres
-              <Help text="Toutes les personnes de votre organisation : athlètes, coachs et administrateurs." />
-            </Text>
-            <Text className="vl-kpi" fz={34} fw={700} mt={4} c="#3ddc97">
-              {membersData?.count ?? 0}
-            </Text>
-            <Text size="xs" c="dimmed">
-              dont {athletesCount} athlète{athletesCount > 1 ? "s" : ""}
-            </Text>
-          </Card>
-          <Card
-            withBorder
-            radius="md"
-            p="md"
-            className="vl-card"
-            style={{ cursor: "pointer" }}
-            onClick={() => navigate("/app/sessions")}
-          >
-            <Text size="xs" c="#98a3b0" tt="uppercase" fw={700} style={{ letterSpacing: "0.08em" }}>
-              Sessions
-              <Help text="Séances en direct créées dans l'organisation, passées, en cours ou à venir." />
-            </Text>
-            <Text className="vl-kpi" fz={34} fw={700} mt={4} c="#3ddc97">
-              {sessionsData?.count ?? 0}
-            </Text>
-            <Text size="xs" c="dimmed">
-              {liveSessions.length === 0
-                ? "aucune ouverte en ce moment"
-                : `dont ${liveSessions.length} ouverte${liveSessions.length > 1 ? "s" : ""} en ce moment`}
-            </Text>
-          </Card>
-        </SimpleGrid>
-      ) : (
+      {!isStaff && (
         <Card withBorder radius="md" p="md" className="vl-card">
           <Text size="xs" c="#98a3b0" tt="uppercase" fw={700} style={{ letterSpacing: "0.08em" }}>
             Sessions
