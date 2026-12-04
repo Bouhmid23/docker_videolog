@@ -18,7 +18,7 @@ Lis d'abord `docs/reprise/README.md`, puis `05-PORTAIL.md`, `06-WORKFLOWS.md` (s
 - Mobile (Flutter) géré par Bouhmid : on ne le touche pas ; tout besoin mobile passe par une spec.
 
 ## État au 4 décembre 2026
-Revue UX page par page. Faites et déployées : Membres, Invitations, Groupes (menu regroupé), Calendrier étape 1 (semaine et mois, fenêtre de détail, « À confirmer », résultat des objectifs, bandeaux séparés Séances / Objectifs, fin de live, durée corrigeable). Dernier déploiement : commit 9308132. **Non déployé** : un correctif du calendrier (la fenêtre de liste ne se rouvre plus après « Enregistrer », elle se ferme avec le reste) ; il est déployé si je l'ai demandé en fin de session précédente, vérifier `git log` et `git status`.
+Revue UX page par page. Faites et déployées : Membres, Invitations, Groupes (menu regroupé), Calendrier étape 1 (semaine et mois, fenêtre de détail, « À confirmer », résultat des objectifs, bandeaux séparés Séances / Objectifs, fin de live, durée corrigeable). Dernier déploiement : commit 66dc6eb (portail reconstruit ; l'API l'était au commit 9308132).
 
 ## Suite
 1. Vérifier en ligne ce que j'ai testé : bandeaux, listes, enregistrement d'un résultat d'objectif, question de fin de live.
