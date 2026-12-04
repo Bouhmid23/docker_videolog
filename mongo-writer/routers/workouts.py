@@ -628,6 +628,9 @@ async def get_calendar(
                 "priority": g.get("priority", "A"),
                 "distance_m": g.get("distance_m"),
                 "notes": g.get("notes"),
+                "result_status": g.get("result_status"),
+                "result_text": g.get("result_text"),
+                "result_note": g.get("result_note"),
             }
             for g in goals
         ],

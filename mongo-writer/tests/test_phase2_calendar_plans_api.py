@@ -159,3 +159,98 @@ async def test_workouts_calendar_plans_and_auto_matching(client, mock_claims):
         json={"name": "Interdit", "sport": "cyclisme", "steps": []},
     )
     assert r_forbid.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_goal_result_after_date_and_coach_confirmation(client, mock_claims):
+    await _seed_club()
+    mock_claims["uid"] = "coach-p2"
+
+    past = (datetime.now(UTC) - timedelta(days=3)).date().isoformat()
+    future = (datetime.now(UTC) + timedelta(days=30)).date().isoformat()
+    g_past = (
+        await client.post(
+            "/v1/orgs/org-p2/goals",
+            json={"uid": "ath-p2", "title": "10 km", "date": past, "sport": "course à pied", "priority": "A"},
+        )
+    ).json()["goal"]
+    g_future = (
+        await client.post(
+            "/v1/orgs/org-p2/goals",
+            json={"uid": "ath-p2", "title": "Marathon", "date": future, "sport": "course à pied", "priority": "B"},
+        )
+    ).json()["goal"]
+    assert g_past["result_status"] is None
+
+    # Un objectif futur n'a pas encore de résultat possible
+    r_early = await client.patch(
+        f"/v1/orgs/org-p2/goals/{g_future['id']}/result", json={"result_status": "achieved"}
+    )
+    assert r_early.status_code == 409
+
+    # Un objectif passé accepte un résultat, visible dans la liste
+    r_ok = await client.patch(
+        f"/v1/orgs/org-p2/goals/{g_past['id']}/result",
+        json={"result_status": "partial", "result_text": "52:10", "result_note": "Crampes au 8e km"},
+    )
+    assert r_ok.status_code == 200
+    assert r_ok.json()["goal"]["result_status"] == "partial"
+    items = (await client.get("/v1/orgs/org-p2/goals?uid=ath-p2")).json()["items"]
+    by_id = {i["id"]: i for i in items}
+    assert by_id[g_past["id"]]["result_text"] == "52:10"
+    assert by_id[g_future["id"]]["result_status"] is None
+
+    # Statut invalide refusé
+    r_bad = await client.patch(
+        f"/v1/orgs/org-p2/goals/{g_past['id']}/result", json={"result_status": "n'importe quoi"}
+    )
+    assert r_bad.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_missed_count_only_unconfirmed_past_workouts(client, mock_claims):
+    await _seed_club()
+    mock_claims["uid"] = "coach-p2"
+    yesterday = (datetime.now(UTC) - timedelta(days=1)).date().isoformat()
+
+    for title in ("a", "b", "c"):
+        r = await client.post(
+            "/v1/orgs/org-p2/workouts/planned",
+            json={"uid": "ath-p2", "date": yesterday, "title": title},
+        )
+        assert r.status_code == 201
+    ids = [
+        d["_id"]
+        async for d in db_mod.planned_workouts_col.find({"org_id": "org-p2", "uid": "ath-p2"}, {"_id": 1})
+    ]
+    assert len(ids) == 3
+
+    ov = (await client.get("/v1/orgs/org-p2/coach/overview")).json()["athletes"]
+    assert {a["uid"]: a["missed_workouts_7d"] for a in ov}["ath-p2"] == 3
+
+    # Le coach confirme : faite, manquée, annulée => plus rien à confirmer
+    for pid, status in zip(ids, ("done", "missed", "missed")):
+        r = await client.patch(f"/v1/orgs/org-p2/workouts/planned/{pid}", json={"status": status})
+        assert r.status_code == 200
+    ov = (await client.get("/v1/orgs/org-p2/coach/overview")).json()["athletes"]
+    assert {a["uid"]: a["missed_workouts_7d"] for a in ov}["ath-p2"] == 0
+
+
+@pytest.mark.asyncio
+async def test_goals_pending_result_filter(client, mock_claims):
+    await _seed_club()
+    mock_claims["uid"] = "coach-p2"
+    past = (datetime.now(UTC) - timedelta(days=5)).date().isoformat()
+    future = (datetime.now(UTC) + timedelta(days=5)).date().isoformat()
+    ids = {}
+    for key, d in (("past", past), ("future", future)):
+        r = await client.post(
+            "/v1/orgs/org-p2/goals",
+            json={"uid": "ath-p2", "title": key, "date": d, "sport": "course à pied", "priority": "A"},
+        )
+        ids[key] = r.json()["goal"]["id"]
+    items = (await client.get("/v1/orgs/org-p2/goals?pending_result=true")).json()["items"]
+    assert [i["id"] for i in items] == [ids["past"]]
+    await client.patch(f"/v1/orgs/org-p2/goals/{ids['past']}/result", json={"result_status": "achieved"})
+    items = (await client.get("/v1/orgs/org-p2/goals?pending_result=true")).json()["items"]
+    assert items == []

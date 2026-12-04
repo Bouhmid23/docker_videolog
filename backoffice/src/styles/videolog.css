@@ -342,3 +342,33 @@ body {
   flex: 1 1 120px;
   min-width: 110px;
 }
+
+/* Calendrier : semaine (7 colonnes) et mois (grille) */
+.vl-cal-week {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(140px, 1fr));
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+.vl-cal-month {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+}
+.vl-cal-head {
+  margin-bottom: 4px;
+}
+.vl-cal-cell .vl-cal-add {
+  opacity: 0.45;
+  transition: opacity 0.15s ease;
+}
+.vl-cal-cell:hover .vl-cal-add,
+.vl-cal-cell .vl-cal-add:focus-visible {
+  opacity: 1;
+}
+
+/* Modales : le défilement reste à l'intérieur et les coins restent arrondis */
+.mantine-Modal-content {
+  overflow: hidden;
+}

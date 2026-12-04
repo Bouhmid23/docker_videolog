@@ -215,6 +215,7 @@ export interface LobbyInfo {
   invited_participants?: LobbyParticipant[];
   participant_thresholds?: Record<string, WorkoutThresholds>;
   planned_workout?: LobbyWorkout | null;
+  planned_workout_id?: string | null;
 }
 
 export interface ActiveRoomSummary {

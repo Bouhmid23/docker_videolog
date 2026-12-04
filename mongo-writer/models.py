@@ -528,6 +528,14 @@ class GoalIn(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+class GoalResultIn(BaseModel):
+    """Résultat d'un objectif une fois la date passée (atteint, en partie ou raté)."""
+
+    result_status: Literal["achieved", "partial", "missed"]
+    result_text: str | None = Field(default=None, max_length=160)
+    result_note: str | None = Field(default=None, max_length=2000)
+
+
 class WellnessEntryIn(BaseModel):
     entry_date: date = Field(alias="date")
     sleep_h: float | None = Field(default=None, ge=0, le=24)

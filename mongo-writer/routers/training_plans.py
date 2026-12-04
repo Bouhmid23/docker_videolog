@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from auth_firebase import OrgContext, require_org_role
 import db as db_mod
-from models import ApplyPlanIn, GoalIn, TrainingPlanIn
+from models import ApplyPlanIn, GoalIn, GoalResultIn, TrainingPlanIn
 from services.pmc import recompute_pmc
 from services.workout_estimator import estimate_workout
 
@@ -214,10 +214,28 @@ async def apply_plan(
 
 # ── Objectifs / Compétitions A/B/C ─────────────────────────────────────────────
 
+def _serialize_goal(g: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": str(g["_id"]),
+        "org_id": g.get("org_id"),
+        "uid": g["uid"],
+        "title": g["title"],
+        "date": g["date"],
+        "sport": g["sport"],
+        "priority": g.get("priority", "A"),
+        "distance_m": g.get("distance_m"),
+        "notes": g.get("notes"),
+        "result_status": g.get("result_status"),
+        "result_text": g.get("result_text"),
+        "result_note": g.get("result_note"),
+    }
+
+
 @router.get("/goals")
 async def list_goals(
     org_id: str,
     uid: str | None = Query(default=None),
+    pending_result: bool = Query(default=False),
     ctx: OrgContext = Depends(require_org_role("owner", "admin", "coach", "athlete")),
 ):
     query: dict[str, Any] = {"org_id": org_id}
@@ -225,24 +243,13 @@ async def list_goals(
         query["uid"] = ctx.account.uid
     elif uid:
         query["uid"] = uid
+    if pending_result:
+        # Objectifs dont la date est passée et dont le coach n'a pas encore renseigné le résultat
+        query["date"] = {"$lt": datetime.now(UTC).date().isoformat()}
+        query["result_status"] = {"$in": [None, ""]}
 
     docs = await db_mod.goals_col.find(query).sort("date", 1).to_list(100)
-    return {
-        "items": [
-            {
-                "id": str(g["_id"]),
-                "org_id": g["org_id"],
-                "uid": g["uid"],
-                "title": g["title"],
-                "date": g["date"],
-                "sport": g["sport"],
-                "priority": g.get("priority", "A"),
-                "distance_m": g.get("distance_m"),
-                "notes": g.get("notes"),
-            }
-            for g in docs
-        ]
-    }
+    return {"items": [_serialize_goal(g) for g in docs]}
 
 
 @router.post("/goals", status_code=201)
@@ -267,19 +274,31 @@ async def create_goal(
         "created_at": now,
     }
     await db_mod.goals_col.insert_one(doc)
-    return {
-        "goal": {
-            "id": doc["_id"],
-            "org_id": doc["org_id"],
-            "uid": doc["uid"],
-            "title": doc["title"],
-            "date": doc["date"],
-            "sport": doc["sport"],
-            "priority": doc["priority"],
-            "distance_m": doc["distance_m"],
-            "notes": doc["notes"],
-        }
+    return {"goal": _serialize_goal(doc)}
+
+
+@router.patch("/goals/{goal_id}/result")
+async def set_goal_result(
+    org_id: str,
+    goal_id: str,
+    body: GoalResultIn,
+    ctx: OrgContext = Depends(require_org_role("owner", "admin", "coach", "athlete")),
+):
+    doc = await db_mod.goals_col.find_one({"_id": goal_id})
+    if not doc or doc.get("org_id") != org_id:
+        raise HTTPException(status_code=404, detail="Objectif introuvable.")
+    if ctx.role == "athlete" and doc.get("uid") != ctx.account.uid:
+        raise HTTPException(status_code=403, detail="Accès refusé.")
+    if doc.get("date", "") > datetime.now(UTC).date().isoformat():
+        raise HTTPException(status_code=409, detail="Cet objectif n'a pas encore eu lieu.")
+    updates = {
+        "result_status": body.result_status,
+        "result_text": (body.result_text or "").strip() or None,
+        "result_note": (body.result_note or "").strip() or None,
+        "result_at": datetime.now(UTC),
     }
+    await db_mod.goals_col.update_one({"_id": goal_id}, {"$set": updates})
+    return {"goal": _serialize_goal({**doc, **updates})}
 
 
 @router.delete("/goals/{goal_id}")

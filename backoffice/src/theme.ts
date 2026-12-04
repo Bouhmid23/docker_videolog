@@ -1,4 +1,4 @@
-import { createTheme, type MantineColorsTuple } from "@mantine/core";
+import { createTheme, ScrollArea, type MantineColorsTuple } from "@mantine/core";
 
 const videologCyan: MantineColorsTuple = [
   "#e6f7ff",
@@ -100,6 +100,7 @@ export const videologTheme = createTheme({
         radius: 18,
         centered: true,
         padding: "xl",
+        scrollAreaComponent: ScrollArea.Autosize,
         overlayProps: { backgroundOpacity: 0.6, blur: 6 },
         transitionProps: { transition: "pop", duration: 160 },
       },

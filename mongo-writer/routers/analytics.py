@@ -322,7 +322,8 @@ async def coach_overview(
             "uid": {"$in": uids},
             "date": {"$gte": week_ago_iso, "$lt": today_iso},
             "activity_id": None,
-            "status": {"$in": ["planned", "missed"]},
+            # Seules les séances que le coach n'a pas encore confirmées (faite, manquée, annulée) comptent.
+            "status": "planned",
         },
         {"uid": 1},
     ):

@@ -69,6 +69,9 @@ interface GoalItem {
   date: string;
   sport: string;
   priority: string;
+  result_status?: "achieved" | "partial" | "missed" | null;
+  result_text?: string | null;
+  result_note?: string | null;
 }
 
 const DAY_MS = 86_400_000;
@@ -692,6 +695,49 @@ export function AthleteDetailPage() {
           )}
         </Section>
       </SimpleGrid>
+
+      {(goals?.items ?? []).some((g) => daysUntil(g.date) < 0) && (
+        <Paper withBorder radius="md" p="md">
+          <Title order={4} mb="xs">
+            Objectifs passés
+          </Title>
+          <Stack gap="xs">
+            {(goals?.items ?? [])
+              .filter((g) => daysUntil(g.date) < 0)
+              .sort((x, y) => y.date.localeCompare(x.date))
+              .map((g) => (
+                <Group key={g.id} justify="space-between" wrap="wrap" gap="xs">
+                  <div>
+                    <Text size="sm" fw={600}>
+                      {g.title}
+                    </Text>
+                    <Text size="xs" c="dimmed">
+                      {new Date(`${g.date}T00:00:00Z`).toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })}
+                      {g.result_text ? ` · ${g.result_text}` : ""}
+                    </Text>
+                    {g.result_note && (
+                      <Text size="xs" c="dimmed">
+                        {g.result_note}
+                      </Text>
+                    )}
+                  </div>
+                  {g.result_status ? (
+                    <Badge
+                      variant="light"
+                      color={g.result_status === "achieved" ? "teal" : g.result_status === "partial" ? "orange" : "red"}
+                    >
+                      {g.result_status === "achieved" ? "Atteint" : g.result_status === "partial" ? "En partie" : "Raté"}
+                    </Badge>
+                  ) : (
+                    <Badge variant="light" color="yellow">
+                      Résultat à renseigner
+                    </Badge>
+                  )}
+                </Group>
+              ))}
+          </Stack>
+        </Paper>
+      )}
 
       {orgId && uid && (
         <Paper withBorder radius="md" p="md" id="seuils" style={{ scrollMarginTop: 80 }}>

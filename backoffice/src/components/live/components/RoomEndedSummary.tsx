@@ -17,6 +17,27 @@ export function RoomEndedSummary({ summary, isCoach }: RoomEndedSummaryProps) {
   const [finishedServer, setFinishedServer] = useState(false);
   const [finishError, setFinishError] = useState<string | null>(null);
 
+  const [held, setHeld] = useState<"done" | "missed" | null>(null);
+  const [holdBusy, setHoldBusy] = useState(false);
+  const [holdError, setHoldError] = useState<string | null>(null);
+
+  const decideHeld = async (status: "done" | "missed") => {
+    if (!summary.orgId || !summary.plannedWorkoutId) return;
+    setHoldBusy(true);
+    setHoldError(null);
+    try {
+      await apiFetch(
+        `/v1/orgs/${encodeURIComponent(summary.orgId)}/workouts/planned/${encodeURIComponent(summary.plannedWorkoutId)}`,
+        { method: "PATCH", body: JSON.stringify({ status }) }
+      );
+      setHeld(status);
+    } catch (err) {
+      setHoldError(err instanceof Error ? err.message : "Impossible d'enregistrer ta réponse.");
+    } finally {
+      setHoldBusy(false);
+    }
+  };
+
   const workoutStatusText = summary.workout
     ? summary.workout.completed
       ? `Terminé (${summary.workout.totalSteps}/${summary.workout.totalSteps} étapes)`
@@ -72,6 +93,35 @@ export function RoomEndedSummary({ summary, isCoach }: RoomEndedSummaryProps) {
               small
             />
           </SimpleGrid>
+
+          {isCoach && summary.orgId && summary.plannedWorkoutId && (
+            <Paper withBorder radius="md" p="md">
+              <Stack gap="xs">
+                <Text fw={600}>La séance prévue a-t-elle eu lieu ?</Text>
+                {held ? (
+                  <Text size="sm" c="dimmed">
+                    {held === "done"
+                      ? "C'est noté : la séance est marquée comme faite dans le calendrier."
+                      : "C'est noté : la séance est marquée comme manquée dans le calendrier."}
+                  </Text>
+                ) : (
+                  <Group gap="xs">
+                    <Button color="teal" variant="light" loading={holdBusy} onClick={() => void decideHeld("done")}>
+                      Oui, elle a eu lieu
+                    </Button>
+                    <Button color="red" variant="light" loading={holdBusy} onClick={() => void decideHeld("missed")}>
+                      Non
+                    </Button>
+                  </Group>
+                )}
+                {holdError && (
+                  <Text size="sm" c="red">
+                    {holdError}
+                  </Text>
+                )}
+              </Stack>
+            </Paper>
+          )}
 
           {summary.participants.length > 0 && (
             <Stack gap="xs">

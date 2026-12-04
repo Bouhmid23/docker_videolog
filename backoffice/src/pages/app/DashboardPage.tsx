@@ -127,6 +127,13 @@ export function DashboardPage() {
     enabled: Boolean(orgId),
   });
 
+  const { data: pendingGoalsData } = useQuery<{ items: { id: string; uid: string; title: string }[] }>({
+    queryKey: ["goals", orgId, "pending"],
+    queryFn: () => apiFetch(`/v1/orgs/${orgId}/goals?pending_result=true`),
+    enabled: Boolean(orgId && isStaff),
+  });
+  const pendingGoals = pendingGoalsData?.items ?? [];
+
   // Retours des athlètes : commentaires non lus (mêmes données que la cloche).
   const { data: notifsData } = useQuery<{ items: NotificationItem[]; unread_count: number }>({
     queryKey: ["my-notifications", me?.uid],
@@ -262,12 +269,33 @@ export function DashboardPage() {
           <strong>
             {missedTotal} séance{plural(missedTotal, "", "s")}
           </strong>{" "}
-          prévue{plural(missedTotal, "", "s")} non faite{plural(missedTotal, "", "s")} cette semaine ({namesOf(missed)})
+          passée{plural(missedTotal, "", "s")} à confirmer : a-t-elle eu lieu ? ({namesOf(missed)})
         </>
       ),
       label: "Voir",
       color: "orange",
-      onClick: () => openAthleteOrTable(missed),
+      onClick: () => {
+        if (missed.length === 1) localStorage.setItem("videolog_calendar_uid", missed[0].uid);
+        navigate("/app/calendar");
+      },
+    });
+  if (pendingGoals.length > 0)
+    todos.push({
+      key: "goals",
+      node: (
+        <>
+          <strong>
+            {pendingGoals.length} objectif{plural(pendingGoals.length, "", "s")}
+          </strong>{" "}
+          passé{plural(pendingGoals.length, "", "s")} sans résultat : a-t-il été atteint ?
+        </>
+      ),
+      label: "Renseigner",
+      color: "orange",
+      onClick: () => {
+        if (pendingGoals.length === 1) localStorage.setItem("videolog_calendar_uid", pendingGoals[0].uid);
+        navigate("/app/calendar");
+      },
     });
   if (noThresholds.length > 0)
     todos.push({

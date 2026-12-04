@@ -62,6 +62,7 @@ export interface SessionEndedSnapshot {
   workout: WorkoutProgressSummary | null;
   hadRecording: boolean;
   markersCount: number;
+  plannedWorkoutId: string | null;
 }
 
 export function accumulateTelemetrySample(
@@ -163,5 +164,6 @@ export function buildSessionEndedSnapshot(params: {
     workout: params.workout,
     hadRecording: params.hadRecording,
     markersCount: params.markersCount,
+    plannedWorkoutId: params.lobbyInfo?.planned_workout_id ?? null,
   };
 }

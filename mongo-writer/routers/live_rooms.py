@@ -171,6 +171,7 @@ async def get_room_lobby(
         "invited_participants": invited_participants,
         "participant_thresholds": participant_thresholds,
         "planned_workout": planned_workout,
+        "planned_workout_id": room_doc.get("planned_workout_id"),
         "accessible": accessible,
         "reason": reason,
     }

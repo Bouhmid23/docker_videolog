@@ -567,6 +567,9 @@ export interface GoalItem {
   priority: "A" | "B" | "C";
   distance_m?: number | null;
   notes?: string | null;
+  result_status?: "achieved" | "partial" | "missed" | null;
+  result_text?: string | null;
+  result_note?: string | null;
 }
 
 export interface CalendarResponse {
