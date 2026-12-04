@@ -58,5 +58,7 @@ Fait en décembre 2026 : sélecteurs multiples, menu du compte, fil d'Ariane, co
 - **P3** : page live (`components/live/`) non auditée ; contraste du texte gris sur fond sombre à contrôler ; `Select` avec recherche pour les longues listes.
 
 ## Produit
+- **P2** : calendrier étape 2 : vue groupe ou club (une ligne par sportif × 7 jours, pastilles prévue / faite / en retard) ; filtre par groupe côté serveur et limite de 500 éléments à relever.
+- **P3** : objectifs : lien avec les plans, cible chiffrée facultative.
 - **P3** : lissage du rejeu de l'avatar (sauts impossibles).
 - **P3** : conservation de la pose limitée à 30 jours (choix assumé) ; prévoir un export si les coachs veulent garder des séances.

@@ -35,6 +35,15 @@ Notées le 4 décembre 2026 après les pages Membres et Fiche athlète. À appli
 - Une aide automatique (« Calculer ses repères ») est présentée comme un calcul, avec un message clair avant et après, et rien n'est enregistré avant le clic sur Enregistrer.
 - Ce qui ne peut pas être calculé (cœur au repos) est dit explicitement.
 
+## Calendrier et décisions du coach
+- Pas de glisser-déposer caché : on change le jour ou l'heure dans la fenêtre de détail.
+- Un seul bouton « Enregistrer » en bas de la fenêtre : les choix (a eu lieu / n'a pas eu lieu, durée, jour) sont gardés en attente et « Enregistrer » devient cliquable dès qu'on change quelque chose. Après l'enregistrement, tout se ferme.
+- Les options rares (durée, difficulté) sont dans « Options avancées », repliées par défaut, mais restent modifiables après coup.
+- Ce qui attend une décision du coach est signalé par un bandeau par sujet (un bandeau « Séances », un autre « Objectifs »), jamais mélangés ; chaque bandeau ouvre une liste à choisir.
+- Les textes du portail vouvoient (« Indiquez si elle a bien eu lieu »), pas de ton familier.
+- Toujours dire sur quoi porte un total (« Cette semaine : … faites sur … prévues »).
+- Les fenêtres défilent à l'intérieur et gardent leurs coins arrondis.
+
 ## Graphiques
 - Axe des dates en jj/mm.
 - Couleurs sémantiques (très facile → sprint) et libellés de niveau en mots.

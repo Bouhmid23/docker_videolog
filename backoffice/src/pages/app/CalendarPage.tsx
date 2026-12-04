@@ -506,6 +506,7 @@ export function CalendarPage() {
   });
 
   const openPendingGoal = (g: GoalItem) => {
+    setListKind(null);
     setSelectedUid(g.uid);
     localStorage.setItem("videolog_calendar_uid", g.uid);
     showDate(g.date);
@@ -1613,14 +1614,9 @@ export function CalendarPage() {
         </Stack>
       </Modal>
 
-      {/* Liste de ce qui reste à traiter : elle revient toute seule après chaque réponse */}
+      {/* Liste de ce qui reste à traiter */}
       <Modal
-        opened={
-          listKind !== null &&
-          !detailId &&
-          !goalDetail &&
-          (listKind === "workouts" ? toConfirmCount : pendingGoals.length) > 0
-        }
+        opened={listKind !== null}
         onClose={() => setListKind(null)}
         title={listKind === "workouts" ? "Séances à confirmer" : "Objectifs à renseigner"}
         size="md"
@@ -1640,9 +1636,15 @@ export function CalendarPage() {
                   className="vl-row vl-row-bordered"
                   role="button"
                   tabIndex={0}
-                  onClick={() => setDetailId(w.id)}
+                  onClick={() => {
+                    setListKind(null);
+                    setDetailId(w.id);
+                  }}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") setDetailId(w.id);
+                    if (e.key === "Enter") {
+                      setListKind(null);
+                      setDetailId(w.id);
+                    }
                   }}
                 >
                   <Group justify="space-between" wrap="nowrap">

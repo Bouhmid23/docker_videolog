@@ -37,7 +37,16 @@ Un sportif de l'application mobile cherche un club dans l'annuaire (`/v1/directo
 `POST /v1/orgs/{org}/activities/upload` (`.fit`, `.gpx`, `.tcx`) → `services/ingestion.py` (analyse du fichier, dédoublonnage par empreinte) → calcul des métriques (puissance normalisée, TSS, zones) selon les seuils de l'athlète → mise à jour de la charge (PMC, `services/pmc.py`). Un changement de seuils recalcule les activités récentes (tâche Arq).
 
 ## 6. Planification
-Bibliothèque de séances (`workout_templates`) → séance planifiée à une date pour un athlète (`planned_workouts`, glisser-déposer dans `CalendarPage`) → réalisation (liée à une activité, statut `done`) → commentaires coach/athlète avec e-mail de notification. Les plans d'entraînement se « déploient » en séances (`/plans/{id}/apply`). Les objectifs apparaissent dans le calendrier.
+Bibliothèque de séances (`workout_templates`) → séance planifiée à une date pour un athlète (`planned_workouts`, déplacement par fenêtre de détail dans `CalendarPage`, plus de glisser-déposer) → réalisation (liée à une activité, statut `done`) → commentaires coach/athlète avec e-mail de notification. Les plans d'entraînement se « déploient » en séances (`/plans/{id}/apply`). Les objectifs apparaissent dans le calendrier.
+
+### Boucle séance et objectif (décembre 2026)
+Principe : **c'est le coach qui décide**, le serveur ne devine pas.
+- Séance : `planned` → `done` (sortie reçue et rapprochée automatiquement, ou décision du coach) ; `partial` (sortie hors 80–120 % de la durée) ; `missed` (décision du coach, motif facultatif écrit dans `coach_note` sous la forme `Motif : …`). Une séance passée, sans sortie, encore `planned` s'affiche « À confirmer » (pas de statut serveur propre) et compte dans `missed_workouts_7d` du tableau de bord (7 derniers jours, statut `planned` seulement).
+- Durée d'une séance sans modèle : corrigeable après coup (`PATCH` avec `steps`, estimation recalculée). Une séance validée à la main compte pour sa durée prévue dans le total « faites ».
+- Fin de session live : l'écran de fin demande au coach si la séance prévue a eu lieu (`planned_workout_id` renvoyé par le lobby) ; `PATCH` du statut.
+- Ressenti du sportif (`rpe` 1–10, `feeling` 1–5) : envoyé par le mobile, affiché dans le détail de la séance. Aucun changement mobile.
+- Objectif : après sa date, `PATCH /goals/{id}/result` (`achieved` / `partial` / `missed`, résultat libre, note ; 409 si la date n'est pas passée). `GET /goals?pending_result=true` liste les objectifs passés sans résultat. Visible dans le calendrier (bandeaux séparés « Séances » et « Objectifs »), le tableau de bord (« À traiter ») et la fiche athlète (« Objectifs passés »).
+- Pas encore fait : lien objectif ↔ plans, cible chiffrée sur un objectif (pour proposer « atteint ? » automatiquement).
 
 ## 7. Notifications
 Créées par l'API (commentaire, demande d'adhésion, décision…), lues par `GET /v1/me/notifications` (le portail relit toutes les 30 s). Certaines doublent par e-mail.
