@@ -29,9 +29,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bell,
   LayoutDashboard,
-  Users,
+  UsersRound,
+  UserRound,
   Mail,
-  Layers,
   ClipboardList,
   Video,
   Activity,
@@ -150,7 +150,6 @@ export function AppLayout() {
   const NAV_GROUPS = ["", "Personnes", "Planification", "Suivi", "Administration"];
   const navItems = [
     { label: "Tableau de bord", path: "/app", icon: LayoutDashboard, show: true, badge: 0, group: "" },
-    { label: "Membres", path: "/app/members", icon: Users, show: isStaff, badge: 0, group: "Personnes" },
     {
       label: "Invitations & Demandes",
       path: "/app/invitations",
@@ -159,7 +158,8 @@ export function AppLayout() {
       badge: pendingJoinReqCount,
       group: "Personnes",
     },
-    { label: "Groupes", path: "/app/groups", icon: Layers, show: isStaff && org?.type === "club", badge: 0, group: "Personnes" },
+    { label: "Groupes", path: "/app/groups", icon: UsersRound, show: isStaff && org?.type === "club", badge: 0, group: "Personnes" },
+    { label: "Membres", path: "/app/members", icon: UserRound, show: isStaff, badge: 0, group: "Personnes" },
     { label: "Sessions", path: "/app/sessions", icon: Video, show: true, badge: 0, group: "Suivi" },
     { label: "Activités", path: "/app/activities", icon: Activity, show: true, badge: 0, group: "Suivi" },
     { label: "Calendrier", path: "/app/calendar", icon: Calendar, show: true, badge: 0, group: "Planification" },
