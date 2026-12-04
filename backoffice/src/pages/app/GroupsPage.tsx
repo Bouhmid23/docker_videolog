@@ -273,7 +273,7 @@ export function GroupsPage() {
                 Personne dans ce groupe pour le moment. Ajoute des sportifs depuis la page Membres (bouton Modifier).
               </Text>
             ) : (
-              <Stack gap={4} mah={340} style={{ overflowY: "auto" }}>
+              <Stack gap={4} mah={340} pr={4} style={{ overflowY: "auto", overflowX: "hidden" }}>
                 {detailAthletes.map((a) => (
                   <Group
                     key={a.uid}

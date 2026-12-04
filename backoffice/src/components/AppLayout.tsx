@@ -32,6 +32,7 @@ import {
   Users,
   Mail,
   Layers,
+  ClipboardList,
   Video,
   Activity,
   Calendar,
@@ -146,24 +147,26 @@ export function AppLayout() {
   });
   const pendingJoinReqCount = orgJoinReqsData?.pending_count ?? 0;
 
+  const NAV_GROUPS = ["", "Personnes", "Planification", "Suivi", "Administration"];
   const navItems = [
-    { label: "Tableau de bord", path: "/app", icon: LayoutDashboard, show: true, badge: 0 },
-    { label: "Membres", path: "/app/members", icon: Users, show: isStaff, badge: 0 },
+    { label: "Tableau de bord", path: "/app", icon: LayoutDashboard, show: true, badge: 0, group: "" },
+    { label: "Membres", path: "/app/members", icon: Users, show: isStaff, badge: 0, group: "Personnes" },
     {
       label: "Invitations & Demandes",
       path: "/app/invitations",
       icon: Mail,
       show: isStaff,
       badge: pendingJoinReqCount,
+      group: "Personnes",
     },
-    { label: "Groupes", path: "/app/groups", icon: Layers, show: isStaff && org?.type === "club", badge: 0 },
-    { label: "Sessions", path: "/app/sessions", icon: Video, show: true, badge: 0 },
-    { label: "Activités", path: "/app/activities", icon: Activity, show: true, badge: 0 },
-    { label: "Calendrier", path: "/app/calendar", icon: Calendar, show: true, badge: 0 },
-    { label: "Séances", path: "/app/workouts", icon: Dumbbell, show: isStaff, badge: 0 },
-    { label: "Plans", path: "/app/plans", icon: Layers, show: isStaff, badge: 0 },
-    { label: "Performance", path: "/app/performance", icon: TrendingUp, show: true, badge: 0 },
-    { label: "Organisation", path: "/app/settings", icon: Settings, show: isAdmin, badge: 0 },
+    { label: "Groupes", path: "/app/groups", icon: Layers, show: isStaff && org?.type === "club", badge: 0, group: "Personnes" },
+    { label: "Sessions", path: "/app/sessions", icon: Video, show: true, badge: 0, group: "Suivi" },
+    { label: "Activités", path: "/app/activities", icon: Activity, show: true, badge: 0, group: "Suivi" },
+    { label: "Calendrier", path: "/app/calendar", icon: Calendar, show: true, badge: 0, group: "Planification" },
+    { label: "Séances", path: "/app/workouts", icon: Dumbbell, show: isStaff, badge: 0, group: "Planification" },
+    { label: "Plans", path: "/app/plans", icon: ClipboardList, show: isStaff, badge: 0, group: "Planification" },
+    { label: "Performance", path: "/app/performance", icon: TrendingUp, show: true, badge: 0, group: "Suivi" },
+    { label: "Organisation", path: "/app/settings", icon: Settings, show: isAdmin, badge: 0, group: "Administration" },
   ];
 
   const visibleNav = navItems.filter((i) => i.show);
@@ -356,9 +359,18 @@ export function AppLayout() {
         )}
         <AppShell.Section grow component={ScrollArea} mx="-md" px="md">
           <Stack gap={4}>
-            {navItems
-              .filter((item) => item.show)
-              .map((item) => {
+            {NAV_GROUPS.map((groupName) => {
+              const items = navItems.filter((item) => item.show && item.group === groupName);
+              if (items.length === 0) return null;
+              return (
+                <div key={groupName || "top"} style={{ marginTop: groupName ? 14 : 0 }}>
+                  {groupName && (
+                    <Text size="xs" fw={700} c="dimmed" tt="uppercase" px="sm" mb={4} style={{ letterSpacing: 0.8 }}>
+                      {groupName}
+                    </Text>
+                  )}
+                  <Stack gap={2}>
+                    {items.map((item) => {
                 const Icon = item.icon;
                 const active =
                   item.path === "/app"
@@ -381,7 +393,11 @@ export function AppLayout() {
                     style={{ borderRadius: 6 }}
                   />
                 );
-              })}
+                    })}
+                  </Stack>
+                </div>
+              );
+            })}
           </Stack>
         </AppShell.Section>
 
