@@ -1,28 +1,32 @@
 import { useEffect, useState } from "react";
 import {
   Alert,
+  Avatar,
   Badge,
   Button,
+  Collapse,
   CopyButton,
   Group,
   Modal,
   Paper,
   Select,
   Stack,
-  Table,
   Tabs,
   Text,
   Textarea,
   TextInput,
+  ThemeIcon,
   Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, Mail, UserCheck, UserPlus, X } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Copy, Mail, RefreshCw, UserCheck, UserPlus, X } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { useAuth } from "../../auth/AuthProvider";
 import { ApiError, apiFetch } from "../../lib/api";
-import { ROLE_LABELS, formatSportLabel } from "../../lib/constants";
+import { ROLE_COLORS, ROLE_LABELS, formatSportLabel, levelColor } from "../../lib/constants";
+import { parseUtc } from "../../lib/dates";
+import { InviteModal } from "../../components/members/InviteModal";
 import type { GroupItem, InvitationItem, JoinRequestItem } from "../../types";
 import { MultiSelect } from "../../components/ui/MultiSelect";
 import { confirmAction } from "../../components/ui/confirm";
@@ -69,6 +73,63 @@ function ageFromBirthDate(raw?: string | null): number | null {
   return age >= 0 && age < 120 ? age : null;
 }
 
+const DAY = 86_400_000;
+const shortDate = (iso: string) =>
+  parseUtc(iso).toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
+
+function ago(iso: string): string {
+  const startOf = (t: Date) => new Date(t.getFullYear(), t.getMonth(), t.getDate()).getTime();
+  const d = Math.round((startOf(new Date()) - startOf(parseUtc(iso))) / DAY);
+  if (d <= 0) return "aujourd'hui";
+  if (d === 1) return "hier";
+  return `il y a ${d} jours`;
+}
+
+function expiry(iso: string): { text: string; color: string } {
+  const d = Math.ceil((parseUtc(iso).getTime() - Date.now()) / DAY);
+  if (d <= 0) return { text: "Lien expiré", color: "red" };
+  if (d === 1) return { text: "Expire demain", color: "orange" };
+  if (d <= 2) return { text: `Expire dans ${d} jours`, color: "orange" };
+  return { text: `Expire dans ${d} jours`, color: "dimmed" };
+}
+
+const initials = (name: string) =>
+  name
+    .split(/[\s@.]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase())
+    .join("");
+
+function Empty({ icon, title, text, action }: { icon: React.ReactNode; title: string; text: string; action?: React.ReactNode }) {
+  return (
+    <Stack align="center" gap={6} py="xl">
+      <ThemeIcon variant="light" size={48} radius="xl">
+        {icon}
+      </ThemeIcon>
+      <Text fw={700}>{title}</Text>
+      <Text size="sm" c="dimmed" ta="center" maw={380}>
+        {text}
+      </Text>
+      {action}
+    </Stack>
+  );
+}
+
+function HistoryToggle({ open, onToggle, count }: { open: boolean; onToggle: () => void; count: number }) {
+  return (
+    <Button
+      variant="subtle"
+      color="gray"
+      size="compact-sm"
+      onClick={onToggle}
+      rightSection={open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+    >
+      Historique ({count})
+    </Button>
+  );
+}
+
 export function InvitationsPage() {
   const { activeMembership } = useAuth();
   const orgId = activeMembership?.org_id ?? "";
@@ -81,6 +142,9 @@ export function InvitationsPage() {
   const initialTab = searchParams.get("tab") === "requests" ? "requests" : "invitations";
   const [activeTab, setActiveTab] = useState<string>(initialTab);
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [reqHistoryOpen, setReqHistoryOpen] = useState(false);
+  const [invHistoryOpen, setInvHistoryOpen] = useState(false);
 
   const [approveTarget, setApproveTarget] = useState<JoinRequestItem | null>(null);
   const [approveRole, setApproveRole] = useState<"athlete" | "coach">("athlete");
@@ -228,9 +292,213 @@ export function InvitationsPage() {
     return full || req.applicant?.email || req.uid;
   };
 
+  const requests = reqsData?.join_requests ?? [];
+  const pendingReqs = requests.filter((r) => r.status === "pending");
+  const doneReqs = requests.filter((r) => r.status !== "pending");
+  const invitations = invsData?.invitations ?? [];
+  const openInvs = invitations.filter((i) => i.status === "pending" || i.status === "expired");
+  const doneInvs = invitations.filter((i) => i.status !== "pending" && i.status !== "expired");
+  const pendingInvCount = invitations.filter((i) => i.status === "pending").length;
+
+  const inviteButton = (
+    <Button leftSection={<UserPlus size={16} />} onClick={() => setInviteOpen(true)}>
+      Inviter
+    </Button>
+  );
+
+  const rowStyle = { cursor: "default" } as const;
+
+  const requestCard = (req: JoinRequestItem) => {
+    const name = formatApplicantName(req);
+    const age = ageFromBirthDate(req.applicant?.athlete_profile?.birth_date);
+    const level = req.applicant?.athlete_profile?.level;
+    return (
+      <Paper key={req.id} withBorder radius="md" p="md" className="vl-row vl-row-bordered" style={rowStyle}>
+        <Group align="flex-start" wrap="nowrap" gap="md">
+          <Avatar src={req.applicant?.photo_url ?? undefined} color="blue" radius="xl" size={44}>
+            {initials(name)}
+          </Avatar>
+          <Stack gap={6} style={{ flex: 1, minWidth: 0 }}>
+            <Group gap="xs" wrap="wrap">
+              <Text fw={700}>{name}</Text>
+              {age !== null && age < 18 && (
+                <Badge color="orange" variant="light">
+                  Mineur · {age} ans
+                </Badge>
+              )}
+              {age !== null && age >= 18 && (
+                <Text size="xs" c="dimmed">
+                  {age} ans
+                </Text>
+              )}
+              <Text size="xs" c="dimmed">
+                · demandé {ago(req.created_at)} ({shortDate(req.created_at)})
+              </Text>
+            </Group>
+            {req.applicant?.email && (
+              <Text size="xs" c="dimmed">
+                {req.applicant.email}
+              </Text>
+            )}
+            <Group gap={6} wrap="wrap">
+              {req.requested_sports.map((s) => (
+                <Badge key={s} size="sm" color="cyan" variant="light">
+                  {formatSportLabel(s)}
+                </Badge>
+              ))}
+              {level && (
+                <Badge size="sm" color={levelColor(level)} variant="light">
+                  {level}
+                </Badge>
+              )}
+              {req.requested_group_name && (
+                <Badge size="sm" color="grape" variant="light">
+                  Groupe : {req.requested_group_name}
+                </Badge>
+              )}
+              {req.target_coach_name && (
+                <Badge size="sm" color="gray" variant="light">
+                  Coach : {req.target_coach_name}
+                </Badge>
+              )}
+            </Group>
+            {req.message ? (
+              <Text
+                size="sm"
+                fs="italic"
+                lineClamp={4}
+                pl="sm"
+                style={{ borderLeft: "3px solid var(--vl-cyan, #18abf8)" }}
+              >
+                « {req.message} »
+              </Text>
+            ) : (
+              <Text size="xs" c="dimmed">
+                Pas de message.
+              </Text>
+            )}
+          </Stack>
+          {req.status === "pending" && (
+            <Stack gap={6} style={{ flexShrink: 0 }}>
+              <Button size="sm" color="teal" leftSection={<UserCheck size={15} />} onClick={() => openApproveModal(req)}>
+                Accepter
+              </Button>
+              <Button size="sm" color="red" variant="light" leftSection={<X size={15} />} onClick={() => openRejectModal(req)}>
+                Refuser
+              </Button>
+            </Stack>
+          )}
+        </Group>
+      </Paper>
+    );
+  };
+
+  const historyReqRow = (req: JoinRequestItem) => (
+    <Group key={req.id} justify="space-between" wrap="nowrap" p="xs" className="vl-row" style={rowStyle}>
+      <Group gap="sm" wrap="nowrap" style={{ minWidth: 0 }}>
+        <Avatar color="gray" radius="xl" size={28}>
+          {initials(formatApplicantName(req))}
+        </Avatar>
+        <Text size="sm" fw={600} truncate>
+          {formatApplicantName(req)}
+        </Text>
+        {req.decision_note && (
+          <Text size="xs" c="dimmed" truncate>
+            « {req.decision_note} »
+          </Text>
+        )}
+      </Group>
+      <Group gap="sm" wrap="nowrap" style={{ flexShrink: 0 }}>
+        <Text size="xs" c="dimmed">
+          {shortDate(req.decided_at ?? req.created_at)}
+        </Text>
+        <Badge color={REQ_STATUS_COLOR[req.status] ?? "gray"} variant="light">
+          {REQ_STATUS_LABEL[req.status] ?? req.status}
+        </Badge>
+      </Group>
+    </Group>
+  );
+
+  const invitationRow = (inv: InvitationItem, withActions: boolean) => {
+    const ex = expiry(inv.expires_at);
+    return (
+      <Group
+        key={inv.id}
+        justify="space-between"
+        wrap="wrap"
+        gap="sm"
+        p="sm"
+        className="vl-row vl-row-bordered"
+        style={rowStyle}
+      >
+        <Group gap="sm" wrap="nowrap" style={{ minWidth: 0 }}>
+          <ThemeIcon variant="light" color={INV_STATUS_COLOR[inv.status] ?? "gray"} size={36} radius="xl">
+            <Mail size={17} aria-hidden />
+          </ThemeIcon>
+          <div style={{ minWidth: 0 }}>
+            <Text size="sm" fw={600} truncate>
+              {inv.email}
+            </Text>
+            <Text size="xs" c="dimmed">
+              Envoyée le {shortDate(inv.created_at)}
+              {inv.status === "pending" || inv.status === "expired" ? (
+                <>
+                  {" · "}
+                  <Text span size="xs" c={ex.color} fw={ex.color === "dimmed" ? 400 : 600}>
+                    {ex.text}
+                  </Text>
+                </>
+              ) : null}
+            </Text>
+          </div>
+        </Group>
+        <Group gap="xs" wrap="nowrap">
+          <Badge color={ROLE_COLORS[inv.role] ?? "gray"} variant="light">
+            {ROLE_LABELS[inv.role] ?? inv.role}
+          </Badge>
+          <Badge color={INV_STATUS_COLOR[inv.status] ?? "gray"} variant="light">
+            {INV_STATUS_LABEL[inv.status] ?? inv.status}
+          </Badge>
+          {withActions && (inv.status === "pending" || inv.status === "expired") && (
+            <Button
+              size="compact-sm"
+              variant="light"
+              leftSection={<RefreshCw size={14} />}
+              loading={resendMutation.isPending && resendMutation.variables === inv.id}
+              onClick={() => resendMutation.mutate(inv.id)}
+            >
+              Renvoyer
+            </Button>
+          )}
+          {withActions && inv.status === "pending" && (
+            <Button
+              size="compact-sm"
+              color="red"
+              variant="light"
+              leftSection={<X size={14} />}
+              onClick={() =>
+                confirmAction({
+                  title: "Révoquer l'invitation",
+                  message: `Le lien envoyé à ${inv.email} ne fonctionnera plus.`,
+                  confirmLabel: "Révoquer",
+                  onConfirm: () => revokeMutation.mutate(inv.id),
+                })
+              }
+            >
+              Révoquer
+            </Button>
+          )}
+        </Group>
+      </Group>
+    );
+  };
+
   return (
     <Stack gap="md">
-      <Title order={2}>Invitations &amp; Demandes d'adhésion</Title>
+      <Group justify="space-between">
+        <Title order={2}>Invitations &amp; demandes</Title>
+        {inviteButton}
+      </Group>
 
       <Tabs
         value={activeTab}
@@ -253,223 +521,100 @@ export function InvitationsPage() {
               ) : null
             }
           >
-            Demandes reçues (mobile)
+            Demandes
           </Tabs.Tab>
-          <Tabs.Tab value="invitations" leftSection={<Mail size={15} />}>
+          <Tabs.Tab
+            value="invitations"
+            leftSection={<Mail size={15} />}
+            rightSection={
+              pendingInvCount > 0 ? (
+                <Badge size="xs" circle color="gray" variant="filled">
+                  {pendingInvCount}
+                </Badge>
+              ) : null
+            }
+          >
             Invitations envoyées
           </Tabs.Tab>
         </Tabs.List>
 
         <Tabs.Panel value="requests">
-          <Paper withBorder radius="md" p="md">
-            {reqsData?.join_requests.length ? (
-              <Table.ScrollContainer minWidth={640}>
-<Table striped highlightOnHover>
-                <Table.Thead>
-                  <Table.Tr>
-                    <Table.Th>Candidat</Table.Th>
-                    <Table.Th>Sports souhaités / Profil</Table.Th>
-                    <Table.Th>Message &amp; Ciblage</Table.Th>
-                    <Table.Th>Statut</Table.Th>
-                    <Table.Th>Date</Table.Th>
-                    <Table.Th>Actions</Table.Th>
-                  </Table.Tr>
-                </Table.Thead>
-                <Table.Tbody>
-                  {reqsData.join_requests.map((req) => (
-                    <Table.Tr key={req.id}>
-                      <Table.Td>
-                        <Stack gap={2}>
-                          <Text size="sm" fw={600}>
-                            {formatApplicantName(req)}
-                          </Text>
-                          {req.applicant?.email && (
-                            <Text size="xs" c="dimmed">
-                              {req.applicant.email}
-                            </Text>
-                          )}
-                        </Stack>
-                      </Table.Td>
-                      <Table.Td>
-                        <Stack gap={4}>
-                          {req.requested_sports.length > 0 ? (
-                            <Group gap={4} wrap="wrap">
-                              {req.requested_sports.map((s) => (
-                                <Badge key={s} size="xs" color="cyan" variant="light">
-                                  {formatSportLabel(s)}
-                                </Badge>
-                              ))}
-                            </Group>
-                          ) : null}
-                          {(() => {
-                            const age = ageFromBirthDate(req.applicant?.athlete_profile?.birth_date);
-                            return age === null ? null : (
-                              <Text size="xs" c={age < 18 ? "orange" : "dimmed"} fw={age < 18 ? 600 : 400}>
-                                Âge : {age} ans{age < 18 ? " (mineur)" : ""}
-                              </Text>
-                            );
-                          })()}
-                          {req.applicant?.athlete_profile?.sport && (
-                            <Text size="xs" c="dimmed">
-                              Profil : {formatSportLabel(req.applicant.athlete_profile.sport)}
-                              {req.applicant.athlete_profile.level
-                                ? ` · ${req.applicant.athlete_profile.level}`
-                                : ""}
-                            </Text>
-                          )}
-                        </Stack>
-                      </Table.Td>
-                      <Table.Td maw={280}>
-                        <Stack gap={2}>
-                          {req.requested_group_name && (
-                            <Text size="xs" fw={500}>
-                              Groupe : {req.requested_group_name}
-                            </Text>
-                          )}
-                          {req.target_coach_name && (
-                            <Text size="xs" c="dimmed">
-                              Coach : {req.target_coach_name}
-                            </Text>
-                          )}
-                          {req.message ? (
-                            <Text size="xs" lineClamp={3}>
-                              « {req.message} »
-                            </Text>
-                          ) : (
-                            <Text size="xs" c="dimmed">
-                              Aucun message
-                            </Text>
-                          )}
-                        </Stack>
-                      </Table.Td>
-                      <Table.Td>
-                        <Badge
-                          color={REQ_STATUS_COLOR[req.status] ?? "gray"}
-                          variant="light"
-                        >
-                          {REQ_STATUS_LABEL[req.status] ?? req.status}
-                        </Badge>
-                      </Table.Td>
-                      <Table.Td>
-                        <Text size="xs">
-                          {new Date(req.created_at).toLocaleDateString("fr-FR")}
-                        </Text>
-                      </Table.Td>
-                      <Table.Td>
-                        {req.status === "pending" ? (
-                          <Group gap="xs">
-                            <Button
-                              size="xs"
-                              color="teal"
-                              leftSection={<UserCheck size={14} />}
-                              onClick={() => openApproveModal(req)}
-                            >
-                              Accepter
-                            </Button>
-                            <Button
-                              size="xs"
-                              color="red"
-                              variant="subtle"
-                              leftSection={<X size={14} />}
-                              onClick={() => openRejectModal(req)}
-                            >
-                              Refuser
-                            </Button>
-                          </Group>
-                        ) : (
-                          <Text size="xs" c="dimmed">
-                            {req.decision_note ? `Note : ${req.decision_note}` : "Traitée"}
-                          </Text>
-                        )}
-                      </Table.Td>
-                    </Table.Tr>
-                  ))}
-                </Table.Tbody>
-              </Table>
-</Table.ScrollContainer>
+          <Stack gap="sm">
+            <Text size="sm" c="dimmed">
+              Des sportifs demandent à rejoindre ton organisation depuis l&apos;application mobile. Accepte ou refuse leur
+              demande.
+            </Text>
+            {pendingReqs.length > 0 ? (
+              pendingReqs.map(requestCard)
             ) : (
-              <Text size="sm" c="dimmed">
-                Aucune demande d'adhésion reçue pour le moment.
-              </Text>
+              <Paper withBorder radius="md" p="md">
+                <Empty
+                  icon={<UserCheck size={24} />}
+                  title="Aucune demande en attente"
+                  text="Quand un sportif demandera à te rejoindre depuis l'application, sa demande apparaîtra ici. Tu peux aussi inviter quelqu'un par e-mail."
+                  action={inviteButton}
+                />
+              </Paper>
             )}
-          </Paper>
+            {doneReqs.length > 0 && (
+              <div>
+                <HistoryToggle
+                  open={reqHistoryOpen}
+                  onToggle={() => setReqHistoryOpen((o) => !o)}
+                  count={doneReqs.length}
+                />
+                <Collapse in={reqHistoryOpen}>
+                  <Paper withBorder radius="md" p="xs" mt="xs">
+                    <Stack gap={2}>{doneReqs.map(historyReqRow)}</Stack>
+                  </Paper>
+                </Collapse>
+              </div>
+            )}
+          </Stack>
         </Tabs.Panel>
 
         <Tabs.Panel value="invitations">
-          <Paper withBorder radius="md" p="md">
-            {invsData?.invitations.length ? (
-              <Table.ScrollContainer minWidth={640}>
-<Table striped highlightOnHover>
-                <Table.Thead>
-                  <Table.Tr>
-                    <Table.Th>E-mail</Table.Th>
-                    <Table.Th>Rôle</Table.Th>
-                    <Table.Th>Statut</Table.Th>
-                    <Table.Th>Expiration</Table.Th>
-                    <Table.Th>Actions</Table.Th>
-                  </Table.Tr>
-                </Table.Thead>
-                <Table.Tbody>
-                  {invsData.invitations.map((inv) => (
-                    <Table.Tr key={inv.id}>
-                      <Table.Td>{inv.email}</Table.Td>
-                      <Table.Td>{ROLE_LABELS[inv.role] ?? inv.role}</Table.Td>
-                      <Table.Td>
-                        <Badge
-                          color={INV_STATUS_COLOR[inv.status] ?? "gray"}
-                          variant="light"
-                        >
-                          {INV_STATUS_LABEL[inv.status] ?? inv.status}
-                        </Badge>
-                      </Table.Td>
-                      <Table.Td>
-                        <Text size="xs">
-                          {new Date(inv.expires_at).toLocaleDateString("fr-FR")}
-                        </Text>
-                      </Table.Td>
-                      <Table.Td>
-                        <Group gap="xs">
-                          {(inv.status === "pending" || inv.status === "expired") && (
-                            <Button
-                              size="xs"
-                              variant="light"
-                              onClick={() => resendMutation.mutate(inv.id)}
-                            >
-                              Renvoyer
-                            </Button>
-                          )}
-                          {inv.status === "pending" && (
-                            <Button
-                              size="xs"
-                              color="red"
-                              variant="subtle"
-                              onClick={() =>
- confirmAction({ title: "Révoquer l'invitation", message: "Le lien envoyé ne fonctionnera plus.", confirmLabel: "Révoquer", onConfirm: () => revokeMutation.mutate(inv.id) })
-}
-                            >
-                              Révoquer
-                            </Button>
-                          )}
-                        </Group>
-                      </Table.Td>
-                    </Table.Tr>
-                  ))}
-                </Table.Tbody>
-              </Table>
-</Table.ScrollContainer>
+          <Stack gap="sm">
+            <Text size="sm" c="dimmed">
+              Les personnes que tu as invitées par e-mail. Le lien est valable 7 jours.
+            </Text>
+            {openInvs.length > 0 ? (
+              openInvs.map((inv) => invitationRow(inv, true))
             ) : (
-              <Text size="sm" c="dimmed">
-                Aucune invitation envoyée.
-              </Text>
+              <Paper withBorder radius="md" p="md">
+                <Empty
+                  icon={<Mail size={24} />}
+                  title="Aucune invitation en cours"
+                  text="Invite un sportif ou un coach par e-mail : il recevra un lien pour rejoindre ton organisation."
+                  action={inviteButton}
+                />
+              </Paper>
             )}
-          </Paper>
+            {doneInvs.length > 0 && (
+              <div>
+                <HistoryToggle
+                  open={invHistoryOpen}
+                  onToggle={() => setInvHistoryOpen((o) => !o)}
+                  count={doneInvs.length}
+                />
+                <Collapse in={invHistoryOpen}>
+                  <Stack gap="xs" mt="xs">
+                    {doneInvs.map((inv) => invitationRow(inv, false))}
+                  </Stack>
+                </Collapse>
+              </div>
+            )}
+          </Stack>
         </Tabs.Panel>
       </Tabs>
+
+      <InviteModal opened={inviteOpen} onClose={() => setInviteOpen(false)} />
 
       <Modal
         opened={Boolean(approveTarget)}
         onClose={() => setApproveTarget(null)}
-        title="Accepter la demande d'adhésion"
+        title={approveTarget ? `Accepter ${formatApplicantName(approveTarget)}` : "Accepter la demande"}
+        size="sm"
       >
         <Stack>
           {approveTarget && (
@@ -523,7 +668,8 @@ export function InvitationsPage() {
       <Modal
         opened={Boolean(rejectTarget)}
         onClose={() => setRejectTarget(null)}
-        title="Refuser la demande d'adhésion"
+        title={rejectTarget ? `Refuser ${formatApplicantName(rejectTarget)}` : "Refuser la demande"}
+        size="sm"
       >
         <Stack>
           {rejectTarget && (
@@ -558,6 +704,7 @@ export function InvitationsPage() {
         opened={Boolean(copiedUrl)}
         onClose={() => setCopiedUrl(null)}
         title="Nouveau lien d'invitation"
+        size="sm"
       >
         <Stack>
           <Alert color="blue">

@@ -1,24 +1,21 @@
 import { useState } from "react";
 import {
   ActionIcon,
-  Alert,
   Anchor,
   Badge,
   Button,
-  CopyButton,
   Group,
   Modal,
   Paper,
   Select,
   Stack,
   Text,
-  TextInput,
   Title,
 } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, Pencil, Trash2, UserPlus } from "lucide-react";
+import { Pencil, Trash2, UserPlus } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../../auth/AuthProvider";
 import { ApiError, apiFetch } from "../../lib/api";
@@ -27,6 +24,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { DataTable } from "../../components/ui/DataTable";
 import { ListSkeleton } from "../../components/ui/Skeletons";
 import type { GroupItem, MemberRole, OrgMember } from "../../types";
+import { InviteModal } from "../../components/members/InviteModal";
 import { MultiSelect } from "../../components/ui/MultiSelect";
 import { confirmAction } from "../../components/ui/confirm";
 
@@ -43,11 +41,6 @@ export function MembersPage() {
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
 
   const [inviteOpen, { open: openInvite, close: closeInvite }] = useDisclosure(false);
-  const [inviteEmail, setInviteEmail] = useState("");
-  const [inviteRole, setInviteRole] = useState<"athlete" | "coach">("athlete");
-  const [inviteGroups, setInviteGroups] = useState<string[]>([]);
-  const [generatedLink, setGeneratedLink] = useState<string | null>(null);
-  const [inviteError, setInviteError] = useState<string | null>(null);
 
   const [editMember, setEditMember] = useState<OrgMember | null>(null);
   const [editRole, setEditRole] = useState<MemberRole>("athlete");
@@ -73,40 +66,6 @@ export function MembersPage() {
 
   const groupOptions =
     groupsData?.groups.map((g) => ({ value: g.id, label: g.name })) ?? [];
-
-  const inviteMutation = useMutation({
-    mutationFn: () =>
-      apiFetch<{ email_sent: boolean; invite_url: string | null }>(
-        `/v1/orgs/${orgId}/invitations`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            email: inviteEmail.trim(),
-            role: inviteRole,
-            group_ids: inviteGroups,
-          }),
-        }
-      ),
-    onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ["invitations", orgId] });
-      setInviteError(null);
-      if (res.invite_url) {
-        setGeneratedLink(res.invite_url);
-      } else {
-        notifications.show({
-          color: "green",
-          message: `Invitation envoyée par e-mail à ${inviteEmail}`,
-        });
-        setInviteEmail("");
-        closeInvite();
-      }
-    },
-    onError: (err) => {
-      setInviteError(
-        err instanceof ApiError ? err.detail : "Impossible de créer l'invitation."
-      );
-    },
-  });
 
   const updateMemberMutation = useMutation({
     mutationFn: () =>
@@ -144,15 +103,6 @@ export function MembersPage() {
       });
     },
   });
-
-  const handleOpenInvite = () => {
-    setGeneratedLink(null);
-    setInviteError(null);
-    setInviteEmail("");
-    setInviteRole("athlete");
-    setInviteGroups([]);
-    openInvite();
-  };
 
   const memberName = (m: OrgMember) =>
     m.first_name || m.last_name ? `${m.first_name ?? ""} ${m.last_name ?? ""}`.trim() : (m.email ?? m.uid);
@@ -281,7 +231,7 @@ export function MembersPage() {
     <Stack gap="md">
       <Group justify="space-between">
         <Title order={2}>Membres</Title>
-        <Button leftSection={<UserPlus size={16} />} onClick={handleOpenInvite}>
+        <Button leftSection={<UserPlus size={16} />} onClick={openInvite}>
           Inviter
         </Button>
       </Group>
@@ -335,79 +285,7 @@ export function MembersPage() {
         )}
       </Paper>
 
-      <Modal opened={inviteOpen} onClose={closeInvite} title="Inviter un membre" size="sm">
-        {generatedLink ? (
-          <Stack gap="sm">
-            <Alert color="blue" title="Lien d'invitation prêt">
-              Aucun serveur SMTP n'est configuré. Copiez ce lien et transmettez-le à la personne
-              invitée (valable 7 jours).
-            </Alert>
-            <TextInput value={generatedLink} readOnly />
-            <Group justify="space-between">
-              <CopyButton value={generatedLink}>
-                {({ copied, copy }) => (
-                  <Button
-                    color={copied ? "teal" : "blue"}
-                    leftSection={copied ? <Check size={16} /> : <Copy size={16} />}
-                    onClick={copy}
-                  >
-                    {copied ? "Lien copié" : "Copier le lien"}
-                  </Button>
-                )}
-              </CopyButton>
-              <Button variant="subtle" onClick={closeInvite}>
-                Fermer
-              </Button>
-            </Group>
-          </Stack>
-        ) : (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              inviteMutation.mutate();
-            }}
-          >
-            <Stack gap="sm">
-              {inviteError && <Alert color="red">{inviteError}</Alert>}
-              <TextInput
-                label="Adresse e-mail"
-                type="email"
-                required
-                value={inviteEmail}
-                onChange={(e) => setInviteEmail(e.currentTarget.value)}
-              />
-              {isAdmin && orgType === "club" && (
-                <Select
-                  label="Rôle"
-                  value={inviteRole}
-                  onChange={(v) => setInviteRole((v as "athlete" | "coach") ?? "athlete")}
-                  data={[
-                    { value: "athlete", label: "Athlète" },
-                    { value: "coach", label: "Coach" },
-                  ]}
-                />
-              )}
-              {orgType === "club" && (
-                <MultiSelect
-                  label="Groupes"
-                  placeholder="Sélectionner des groupes"
-                  data={groupOptions}
-                  value={inviteGroups}
-                  onChange={setInviteGroups}
-                />
-              )}
-              <Group justify="flex-end" mt={4}>
-                <Button variant="default" onClick={closeInvite}>
-                  Annuler
-                </Button>
-                <Button type="submit" loading={inviteMutation.isPending}>
-                  Créer l'invitation
-                </Button>
-              </Group>
-            </Stack>
-          </form>
-        )}
-      </Modal>
+      <InviteModal opened={inviteOpen} onClose={closeInvite} />
 
       <Modal
         opened={Boolean(editMember)}
