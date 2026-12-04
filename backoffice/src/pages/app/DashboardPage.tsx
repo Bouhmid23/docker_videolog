@@ -493,16 +493,24 @@ export function DashboardPage() {
             <Title order={4} mb="sm">
               À traiter
             </Title>
-            <Stack gap="xs">
+            <Stack gap={4}>
               {todos.map((t) => (
-                <Group key={t.key} justify="space-between" wrap="nowrap" align="center">
+                <Group
+                  key={t.key}
+                  className="vl-row"
+                  justify="space-between"
+                  wrap="nowrap"
+                  align="center"
+                  py={4}
+                  px="xs"
+                  onClick={t.onClick}
+                >
                   <Text size="sm">{t.node}</Text>
                   <Button
                     size="compact-sm"
                     variant="light"
                     color={t.color ?? "blue"}
                     style={{ flexShrink: 0 }}
-                    onClick={t.onClick}
                   >
                     {t.label}
                   </Button>
@@ -536,10 +544,10 @@ export function DashboardPage() {
               {todaySessions.map((x) => (
                 <Group
                   key={x.room_name}
+                  className="vl-row vl-row-bordered"
                   justify="space-between"
                   wrap="nowrap"
                   p="xs"
-                  style={{ border: "1px solid #232b35", borderRadius: 6, cursor: "pointer" }}
                   onClick={() => navigate(`/app/sessions/${x.room_name}`)}
                 >
                   <Group gap="xs" wrap="nowrap">
@@ -557,10 +565,10 @@ export function DashboardPage() {
                 return (
                   <Group
                     key={w.id}
+                    className="vl-row vl-row-bordered"
                     justify="space-between"
                     wrap="nowrap"
                     p="xs"
-                    style={{ border: "1px solid #232b35", borderRadius: 6, cursor: "pointer" }}
                     onClick={() => navigate(`/app/athletes/${w.uid}`)}
                   >
                     <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
@@ -600,10 +608,10 @@ export function DashboardPage() {
               {feedback.slice(0, 3).map((n) => (
                 <Group
                   key={n.id}
+                  className="vl-row vl-row-bordered"
                   justify="space-between"
                   wrap="nowrap"
                   p="xs"
-                  style={{ border: "1px solid #232b35", borderRadius: 6, cursor: n.link ? "pointer" : "default" }}
                   onClick={() => {
                     markRead.mutate(n.id);
                     if (n.link) navigate(n.link);

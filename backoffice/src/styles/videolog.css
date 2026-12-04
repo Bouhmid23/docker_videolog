@@ -241,3 +241,27 @@ body {
     transform: none;
   }
 }
+
+/* Lignes cliquables des blocs du tableau de bord (À traiter, Aujourd'hui, Retours) */
+.vl-row {
+  cursor: pointer;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+.vl-row-bordered {
+  border-color: var(--vl-line);
+}
+.vl-row:hover {
+  background-color: rgba(24, 171, 248, 0.09);
+  border-color: rgba(24, 171, 248, 0.5);
+  transform: translateX(2px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .vl-row {
+    transition: none;
+  }
+  .vl-row:hover {
+    transform: none;
+  }
+}
