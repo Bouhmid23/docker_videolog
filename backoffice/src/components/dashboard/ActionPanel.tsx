@@ -117,7 +117,8 @@ export function ActionPanel({
         return (
           <Go
             key={w.id}
-            to={calendarOf(w.uid, w.date)}
+            // Faite avec une sortie reçue : on va à ce qui a été réalisé ; sinon au calendrier.
+            to={w.activity_id ? `/app/activities/${w.activity_id}` : calendarOf(w.uid, w.date)}
             aside={
               <Badge variant="light" color={state.color}>
                 {state.label}
