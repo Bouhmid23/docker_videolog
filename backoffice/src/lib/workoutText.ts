@@ -1,14 +1,13 @@
 /* Déroulé d'une séance en mots simples (calendrier et séances types) */
 import type { WorkoutBlockPreview } from "../types";
+import { levelOfPct } from "./effort";
 
 /** Toujours en minutes : 45 secondes s'écrit « 0,75 min ». */
 const minutes = (sec: number) => `${(sec / 60).toLocaleString("fr-FR", { maximumFractionDigits: 2 })} min`;
 
 function intensityWord(pct: number): string {
-  if (pct < 76) return "allure facile";
-  if (pct < 91) return "allure soutenue";
-  if (pct < 106) return "dur";
-  return "très dur";
+  const { label } = levelOfPct(pct);
+  return label === "Facile" ? "allure facile" : label === "Modéré" ? "allure modérée" : label.toLowerCase();
 }
 
 function blockLabel(b: WorkoutBlockPreview): string {

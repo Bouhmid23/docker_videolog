@@ -33,7 +33,7 @@ import { WorkoutIntensityBar } from "../../components/planning/WorkoutIntensityB
 import { confirmAction } from "../../components/ui/confirm";
 import { ApiError, apiFetch } from "../../lib/api";
 import { SPORTS, formatSportLabel } from "../../lib/constants";
-import { effortLevel } from "../../lib/effort";
+import { effortLevel, sessionEffort } from "../../lib/effort";
 import { summarizeBlocks } from "../../lib/workoutText";
 import { auth } from "../../lib/firebase";
 import { sportVisual } from "../../lib/sportVisual";
@@ -127,7 +127,7 @@ const PRIORITY_COLOR: Record<string, string> = { A: "yellow", B: "orange", C: "g
 function WorkoutCard({ w, onOpen }: { w: PlannedWorkout; onOpen: (w: PlannedWorkout) => void }) {
   const v = sportVisual(w.sport);
   const st = statusOf(w);
-  const effort = effortLevel(w.estimated_tss, w.estimated_duration_s);
+  const effort = sessionEffort(w.blocks);
   return (
     <Paper
       withBorder
@@ -1185,7 +1185,7 @@ export function CalendarPage() {
               <Text size="sm">
                 {fmtDur(detail.estimated_duration_s)}
                 {(() => {
-                  const e = effortLevel(detail.estimated_tss, detail.estimated_duration_s);
+                  const e = sessionEffort(detail.blocks);
                   return e ? (
                     <Text span fw={700} c={e.color}>
                       {" "}

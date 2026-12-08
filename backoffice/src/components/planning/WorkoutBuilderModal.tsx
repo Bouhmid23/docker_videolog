@@ -15,7 +15,7 @@ import {
 } from "@mantine/core";
 import { MessageSquarePlus, Plus, Repeat, Trash2 } from "lucide-react";
 import { SPORTS, getSportMeta } from "../../lib/constants";
-import { effortLevel } from "../../lib/effort";
+import { levelOfPct, sessionEffort } from "../../lib/effort";
 import type {
   WorkoutBlockPreview,
   WorkoutStep,
@@ -25,9 +25,9 @@ import { WorkoutIntensityBar } from "./WorkoutIntensityBar";
 
 const INTENSITY_PRESETS = [
   { value: "facile", label: "Facile", min: 55, max: 65 },
-  { value: "moderee", label: "Modérée", min: 70, max: 80 },
-  { value: "soutenue", label: "Soutenue", min: 85, max: 95 },
-  { value: "intense", label: "Intense", min: 98, max: 110 },
+  { value: "moderee", label: "Modéré", min: 70, max: 80 },
+  { value: "soutenue", label: "Dur", min: 85, max: 95 },
+  { value: "intense", label: "Très dur", min: 98, max: 110 },
 ] as const;
 
 /** Intensité en %, calculée comme le serveur : la cible peut être en %, en ressenti sur 10, ou absente. */
@@ -43,10 +43,7 @@ function stepPct(step: WorkoutStep): number {
 
 function intensityValueFromStep(step: WorkoutStep): string {
   const avg = stepPct(step);
-  if (avg < 68) return "facile";
-  if (avg < 83) return "moderee";
-  if (avg < 97) return "soutenue";
-  return "intense";
+  return INTENSITY_PRESETS[levelOfPct(avg).flames - 1].value;
 }
 
 const mk = (kind: WorkoutStepKind, minutes: number, min: number, max: number): WorkoutStep => ({
@@ -295,7 +292,7 @@ export function WorkoutBuilderModal({
           ? { ...s, duration_s: 5 }
           : s
     );
-  const effort = effortLevel(preview.tss, preview.durS);
+  const effort = sessionEffort(preview.blocks);
 
   const addStep = () => {
     setSteps((prev) => [
@@ -361,7 +358,7 @@ export function WorkoutBuilderModal({
               {Math.round(preview.durS / 60)} min
             </Text>
             {effort && (
-              <Tooltip withArrow label="Difficulté moyenne de la séance">
+              <Tooltip withArrow label="Difficulté des efforts, hors échauffement et retour au calme">
                 <Text size="sm" fw={700} c={effort.color} style={{ cursor: "help" }}>
                   {effort.label}
                 </Text>

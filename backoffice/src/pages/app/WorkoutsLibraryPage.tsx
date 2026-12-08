@@ -23,7 +23,7 @@ import { WorkoutBuilderModal } from "../../components/planning/WorkoutBuilderMod
 import { WorkoutIntensityBar } from "../../components/planning/WorkoutIntensityBar";
 import { ApiError, apiFetch } from "../../lib/api";
 import { SPORTS, formatSportLabel } from "../../lib/constants";
-import { effortLevel } from "../../lib/effort";
+import { sessionEffort } from "../../lib/effort";
 import { sportVisual } from "../../lib/sportVisual";
 import { summarizeBlocks } from "../../lib/workoutText";
 import type { WorkoutStep, WorkoutTemplate } from "../../types";
@@ -47,7 +47,7 @@ export function WorkoutsLibraryPage() {
 
   const [detail, setDetail] = useState<WorkoutTemplate | null>(null);
   const [planning, setPlanning] = useState(false);
-  const detailEffort = detail ? effortLevel(detail.estimated_tss, detail.estimated_duration_s) : null;
+  const detailEffort = detail ? sessionEffort(detail.blocks) : null;
 
   const { data, isLoading } = useQuery<{ items: WorkoutTemplate[] }>({
     queryKey: ["workout-templates", orgId, sportFilter],
@@ -193,7 +193,7 @@ export function WorkoutsLibraryPage() {
         <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
           {items.map((tpl) => {
             const v = sportVisual(tpl.sport);
-            const effort = effortLevel(tpl.estimated_tss, tpl.estimated_duration_s);
+            const effort = sessionEffort(tpl.blocks);
             return (
             <Card
               key={tpl.id}
@@ -260,7 +260,7 @@ export function WorkoutsLibraryPage() {
                       multiline
                       w={230}
                       events={{ hover: true, focus: true, touch: true }}
-                      label="Difficulté moyenne de la séance : Facile, Modéré, Dur ou Très dur."
+                      label="Difficulté des efforts (hors échauffement et retour au calme) : Facile, Modéré, Dur ou Très dur."
                     >
                       <Text size="sm" fw={700} c={effort.color} tabIndex={0} style={{ cursor: "help" }}>
                         {effort.label}
@@ -333,7 +333,7 @@ export function WorkoutsLibraryPage() {
                   onClick={() =>
                     confirmAction({
                       title: "Supprimer la séance type",
-                      message: `« ${detail.name} » sera supprimée de la bibliothèque.`,
+                      message: `« ${detail.name} » sera retirée de la bibliothèque. Les séances déjà planifiées restent dans le calendrier.`,
                       confirmLabel: "Supprimer la séance",
                       onConfirm: () => {
                         deleteMutation.mutate(detail.id);

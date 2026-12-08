@@ -1,17 +1,9 @@
+import { levelOfPct } from "../../lib/effort";
 import type { WorkoutBlockPreview } from "../../types";
 
 export interface WorkoutIntensityBarProps {
   blocks: WorkoutBlockPreview[];
   height?: number;
-}
-
-function blockColor(intensityPct: number): string {
-  if (intensityPct < 60) return "#6b7280";
-  if (intensityPct < 76) return "#339af0";
-  if (intensityPct < 91) return "#51cf66";
-  if (intensityPct < 106) return "#fcc419";
-  if (intensityPct < 121) return "#ff922b";
-  return "#fa5252";
 }
 
 export function WorkoutIntensityBar({
@@ -37,14 +29,14 @@ export function WorkoutIntensityBar({
     >
       {blocks.map((b) => {
         const wPct = (Math.max(1, b.duration_s) / totalDur) * 100;
-        const hPct = Math.max(20, Math.min(100, (b.intensity_pct / 130) * 100));
+        const hPct = 10 + levelOfPct(b.intensity_pct).flames * 22.5;
         return (
           <div
             key={b.index}
             style={{
               width: `${wPct}%`,
               height: `${hPct}%`,
-              backgroundColor: blockColor(b.intensity_pct),
+              backgroundColor: levelOfPct(b.intensity_pct).color,
               borderRadius: 2,
             }}
           />
