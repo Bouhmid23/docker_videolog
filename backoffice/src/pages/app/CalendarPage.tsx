@@ -26,7 +26,7 @@ import {
 import { useDisclosure } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, Flag, Plus, Trash2, Video } from "lucide-react";
+import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, Flag, Layers, Plus, Trash2, Video } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../auth/AuthProvider";
 import { WorkoutIntensityBar } from "../../components/planning/WorkoutIntensityBar";
@@ -124,7 +124,12 @@ const PRIORITY_COLOR: Record<string, string> = { A: "yellow", B: "orange", C: "g
 
 /* ───────── Carte d'une séance (vue semaine) ───────── */
 
-function WorkoutCard({ w, onOpen }: { w: PlannedWorkout; onOpen: (w: PlannedWorkout) => void }) {
+/* Une couleur par plan, différente des couleurs de statut */
+const PLAN_COLORS = ["#9775fa", "#f783ac", "#66d9e8", "#a9e34b", "#748ffc", "#e599f7"];
+type PlanTag = { name: string; color: string };
+const DELETED_PLAN: PlanTag = { name: "Plan supprimé", color: "#98a3b0" };
+
+function WorkoutCard({ w, plan, onOpen }: { w: PlannedWorkout; plan?: PlanTag; onOpen: (w: PlannedWorkout) => void }) {
   const v = sportVisual(w.sport);
   const st = statusOf(w);
   const effort = sessionEffort(w.blocks);
@@ -155,6 +160,13 @@ function WorkoutCard({ w, onOpen }: { w: PlannedWorkout; onOpen: (w: PlannedWork
             <Text size="xs" c="dimmed" fw={600}>
               {w.start_time}
             </Text>
+          )}
+          {plan && (
+            <Tooltip withArrow label={plan.name} events={{ hover: true, focus: true, touch: true }}>
+              <span aria-label={`Plan : ${plan.name}`} style={{ marginLeft: "auto", display: "inline-flex" }}>
+                <Layers size={14} color={plan.color} />
+              </span>
+            </Tooltip>
           )}
         </Group>
         {st && (
@@ -331,6 +343,31 @@ export function CalendarPage() {
     queryFn: () => apiFetch<{ items: WorkoutTemplate[] }>(`/v1/orgs/${orgId}/workouts/templates`),
     enabled: Boolean(orgId),
   });
+
+  const { data: plansData } = useQuery<{ items: { id: string; name: string }[] }>({
+    queryKey: ["training-plans", orgId],
+    queryFn: () => apiFetch<{ items: { id: string; name: string }[] }>(`/v1/orgs/${orgId}/plans`),
+    enabled: Boolean(orgId),
+  });
+  const planOf = (w: PlannedWorkout): PlanTag | undefined => {
+    if (!w.plan_id || !plansData) return undefined;
+    // l'ordre de création donne à chaque plan une couleur stable
+    const ids = plansData.items.map((p) => p.id).reverse();
+    const i = ids.indexOf(w.plan_id);
+    const found = plansData.items.find((p) => p.id === w.plan_id);
+    return found ? { name: found.name, color: PLAN_COLORS[i % PLAN_COLORS.length] } : DELETED_PLAN;
+  };
+  const originOf = (w: PlannedWorkout) => {
+    if (w.plan_id) {
+      const p = planOf(w);
+      return !p ? "plan" : p === DELETED_PLAN ? "plan supprimé" : `plan « ${p.name} »`;
+    }
+    if (w.template_id) {
+      const t = templatesData?.items.find((x) => x.id === w.template_id);
+      return t ? `séance type « ${t.name} »` : "séance type supprimée";
+    }
+    return "ajoutée à la main";
+  };
 
   const { data: cal } = useQuery<CalendarResponse>({
     queryKey: ["calendar", orgId, fromStr, toStr, effectiveUid, groupId],
@@ -992,7 +1029,7 @@ export function CalendarPage() {
                         .filter((w) => w.uid === a.uid && w.date === d)
                         .sort((x, y) => (x.start_time ?? "99:99").localeCompare(y.start_time ?? "99:99"))
                         .map((w) => (
-                          <WorkoutCard key={w.id} w={w} onOpen={(x) => setDetailId(x.id)} />
+                          <WorkoutCard key={w.id} w={w} plan={planOf(w)} onOpen={(x) => setDetailId(x.id)} />
                         ))}
                       {looseActivities.filter((x) => x.uid === a.uid && x.date === d).map(activityCard)}
                     </Stack>
@@ -1039,7 +1076,7 @@ export function CalendarPage() {
                 <Stack gap={6}>
                   {dayGoals.map(goalChip)}
                   {dayWorkouts.map((w) => (
-                    <WorkoutCard key={w.id} w={w} onOpen={(x) => setDetailId(x.id)} />
+                    <WorkoutCard key={w.id} w={w} plan={planOf(w)} onOpen={(x) => setDetailId(x.id)} />
                   ))}
                   {dayActs.map(activityCard)}
                   {dayWorkouts.length + dayActs.length + dayGoals.length === 0 && (
@@ -1137,6 +1174,11 @@ export function CalendarPage() {
                           <Text size="xs" truncate>
                             {it.w.title}
                           </Text>
+                          {planOf(it.w) && (
+                            <span title={planOf(it.w)!.name} style={{ marginLeft: "auto", display: "inline-flex", flexShrink: 0 }}>
+                              <Layers size={11} aria-label={`Plan : ${planOf(it.w)!.name}`} color={planOf(it.w)!.color} />
+                            </span>
+                          )}
                         </Group>
                       );
                     })}
@@ -1179,6 +1221,12 @@ export function CalendarPage() {
               <Text size="sm" c="dimmed" tt="capitalize">
                 {longDate(detail.date)}
                 {detail.start_time ? ` · ${detail.start_time}` : ""}
+              </Text>
+            </Group>
+            <Group gap={6} wrap="nowrap">
+              {detail.plan_id && <Layers size={14} aria-hidden color={planOf(detail)?.color} />}
+              <Text size="xs" c="dimmed">
+                Origine : {originOf(detail)}
               </Text>
             </Group>
             {detail.estimated_duration_s > 0 && (

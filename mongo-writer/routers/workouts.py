@@ -57,6 +57,7 @@ def _serialize_planned(doc: dict[str, Any]) -> dict[str, Any]:
         "date": doc.get("date"),
         "start_time": doc.get("start_time"),
         "template_id": doc.get("template_id"),
+        "plan_id": doc.get("plan_id"),
         "title": doc.get("title"),
         "sport": doc.get("sport"),
         "description": doc.get("description"),

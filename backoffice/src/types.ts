@@ -534,6 +534,7 @@ export interface WorkoutComment {
 
 export interface PlannedWorkout {
   id: string;
+  plan_id?: string | null;
   org_id: string;
   uid: string;
   date: string;

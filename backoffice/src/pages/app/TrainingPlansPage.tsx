@@ -20,9 +20,10 @@ import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Layers, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { useAuth } from "../../auth/AuthProvider";
-import { ApiError, apiFetch } from "../../lib/api";
+import { ApplyPlanForm } from "../../components/planning/ApplyPlanForm";
+import { apiFetch } from "../../lib/api";
 import { SPORTS, formatSportLabel } from "../../lib/constants";
-import type { GroupItem, OrgMember, TrainingPlan, WorkoutTemplate } from "../../types";
+import type { TrainingPlan, WorkoutTemplate } from "../../types";
 import { confirmAction } from "../../components/ui/confirm";
 
 export function TrainingPlansPage() {
@@ -45,12 +46,6 @@ export function TrainingPlansPage() {
     Array<{ day_offset: number; template_id?: string | null; title: string; sport: string; steps: unknown[] }>
   >([]);
 
-  const [applyUid, setApplyUid] = useState<string | null>(null);
-  const [applyGroupId, setApplyGroupId] = useState<string | null>(null);
-  const [applyStartDate, setApplyStartDate] = useState(() =>
-    new Date().toISOString().slice(0, 10)
-  );
-
   const { data: plansData } = useQuery<{ items: TrainingPlan[] }>({
     queryKey: ["training-plans", orgId],
     queryFn: () => apiFetch<{ items: TrainingPlan[] }>(`/v1/orgs/${orgId}/plans`),
@@ -62,18 +57,6 @@ export function TrainingPlansPage() {
     queryFn: () =>
       apiFetch<{ items: WorkoutTemplate[] }>(`/v1/orgs/${orgId}/workouts/templates`),
     enabled: Boolean(orgId),
-  });
-
-  const { data: membersData } = useQuery<{ members: OrgMember[] }>({
-    queryKey: ["members", orgId],
-    queryFn: () => apiFetch<{ members: OrgMember[] }>(`/v1/orgs/${orgId}/members`),
-    enabled: Boolean(orgId && isStaff),
-  });
-
-  const { data: groupsData } = useQuery<{ groups: GroupItem[] }>({
-    queryKey: ["groups", orgId],
-    queryFn: () => apiFetch<{ groups: GroupItem[] }>(`/v1/orgs/${orgId}/groups`),
-    enabled: Boolean(orgId && isStaff),
   });
 
   const handleOpenCreate = () => {
@@ -135,33 +118,6 @@ export function TrainingPlansPage() {
     },
   });
 
-  const applyMutation = useMutation({
-    mutationFn: () =>
-      apiFetch<{ created_count: number }>(`/v1/orgs/${orgId}/plans/${applyPlanId}/apply`, {
-        method: "POST",
-        body: JSON.stringify({
-          uid: applyUid || null,
-          group_id: applyGroupId || null,
-          start_date: applyStartDate,
-        }),
-      }),
-    onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ["calendar", orgId] });
-      queryClient.invalidateQueries({ queryKey: ["pmc", orgId] });
-      setApplyPlanId(null);
-      notifications.show({
-        color: "teal",
-        message: `${res.created_count} séance(s) planifiée(s) dans le calendrier.`,
-      });
-    },
-    onError: (err) => {
-      notifications.show({
-        color: "red",
-        message: err instanceof ApiError ? err.detail : "Erreur d'application du plan.",
-      });
-    },
-  });
-
   const deleteMutation = useMutation({
     mutationFn: (id: string) =>
       apiFetch(`/v1/orgs/${orgId}/plans/${id}`, { method: "DELETE" }),
@@ -172,6 +128,7 @@ export function TrainingPlansPage() {
 
   const plans = plansData?.items ?? [];
   const templates = templatesData?.items ?? [];
+  const applyPlan = plans.find((p) => p.id === applyPlanId) ?? null;
 
   return (
     <Stack gap="md">
@@ -351,57 +308,10 @@ export function TrainingPlansPage() {
         </Stack>
       </Modal>
 
-      <Modal
-        opened={Boolean(applyPlanId)}
-        onClose={() => setApplyPlanId(null)}
-        title="Appliquer le plan"
-      >
-        <Stack gap="sm">
-          <Select
-            label="Athlète cible"
-            clearable
-            value={applyUid}
-            onChange={(v) => {
-              setApplyUid(v);
-              if (v) setApplyGroupId(null);
-            }}
-            data={(membersData?.members ?? []).map((m) => ({
-              value: m.uid,
-              label: `${m.first_name ?? ""} ${m.last_name ?? ""}`.trim() || m.email || m.uid,
-            }))}
-          />
-          <Select
-            label="Ou groupe cible"
-            clearable
-            value={applyGroupId}
-            onChange={(v) => {
-              setApplyGroupId(v);
-              if (v) setApplyUid(null);
-            }}
-            data={(groupsData?.groups ?? []).map((g) => ({
-              value: g.id,
-              label: g.name,
-            }))}
-          />
-          <TextInput
-            label="Date de début"
-            type="date"
-            value={applyStartDate}
-            onChange={(e) => setApplyStartDate(e.currentTarget.value)}
-          />
-          <Group justify="flex-end" mt="md">
-            <Button variant="default" onClick={() => setApplyPlanId(null)}>
-              Annuler
-            </Button>
-            <Button
-              loading={applyMutation.isPending}
-              disabled={!applyUid && !applyGroupId}
-              onClick={() => applyMutation.mutate()}
-            >
-              Appliquer
-            </Button>
-          </Group>
-        </Stack>
+      <Modal opened={Boolean(applyPlan)} onClose={() => setApplyPlanId(null)} title={applyPlan?.name ?? ""} size="sm">
+        {applyPlan && (
+          <ApplyPlanForm key={applyPlan.id} orgId={orgId} plan={applyPlan} onClose={() => setApplyPlanId(null)} />
+        )}
       </Modal>
     </Stack>
   );
