@@ -541,6 +541,7 @@ async def get_calendar(
     from_date: str = Query(..., alias="from"),
     to_date: str = Query(..., alias="to"),
     uid: str | None = Query(default=None),
+    group_id: str | None = Query(default=None),
     ctx: OrgContext = Depends(require_org_role("owner", "admin", "coach", "athlete")),
 ):
     target_uid = ctx.account.uid if ctx.role == "athlete" else uid
@@ -564,10 +565,24 @@ async def get_calendar(
         pw_query["uid"] = target_uid
         act_query["uid"] = target_uid
         goal_query["uid"] = target_uid
+    elif group_id:
+        # Sportifs actifs du groupe (un sportif ne voit que lui-même : traité au-dessus)
+        if not await db_mod.groups_col.find_one({"_id": group_id, "org_id": org_id}):
+            raise HTTPException(status_code=404, detail="Groupe introuvable.")
+        uids = [
+            m["uid"]
+            async for m in db_mod.memberships_col.find(
+                {"org_id": org_id, "group_ids": group_id, "status": "active", "role": "athlete"},
+                {"uid": 1},
+            )
+        ]
+        for query in (pw_query, act_query, goal_query):
+            query["uid"] = {"$in": uids}
 
-    planned = await db_mod.planned_workouts_col.find(pw_query).sort("date", 1).to_list(500)
-    activities = await db_mod.activities_col.find(act_query).sort("start_time", 1).to_list(500)
-    goals = await db_mod.goals_col.find(goal_query).sort("date", 1).to_list(100)
+    # Un groupe sur un mois dépasse vite 500 éléments
+    planned = await db_mod.planned_workouts_col.find(pw_query).sort("date", 1).to_list(5000)
+    activities = await db_mod.activities_col.find(act_query).sort("start_time", 1).to_list(5000)
+    goals = await db_mod.goals_col.find(goal_query).sort("date", 1).to_list(1000)
 
     # Agrégats hebdomadaires (clé = lundi YYYY-MM-DD)
     weekly: dict[str, dict[str, Any]] = {}

@@ -351,6 +351,20 @@ body {
   overflow-x: auto;
   padding-bottom: 4px;
 }
+.vl-cal-group {
+  display: grid;
+  grid-template-columns: 120px repeat(7, minmax(104px, 1fr));
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+.vl-cal-group .vl-cal-who {
+  position: sticky;
+  align-self: start;
+  left: 0;
+  z-index: 1;
+  background: var(--vl-panel);
+}
 .vl-cal-month {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));

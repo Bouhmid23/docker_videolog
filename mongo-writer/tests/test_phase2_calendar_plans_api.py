@@ -254,3 +254,32 @@ async def test_goals_pending_result_filter(client, mock_claims):
     await client.patch(f"/v1/orgs/org-p2/goals/{ids['past']}/result", json={"result_status": "achieved"})
     items = (await client.get("/v1/orgs/org-p2/goals?pending_result=true")).json()["items"]
     assert items == []
+
+
+@pytest.mark.asyncio
+async def test_calendar_group_filter(client, mock_claims):
+    await _seed_club()
+    mock_claims["uid"] = "coach-p2"
+    await db_mod.memberships_col.insert_one(
+        {"org_id": "org-p2", "uid": "ath-hors", "role": "athlete", "status": "active", "group_ids": []}
+    )
+    await db_mod.planned_workouts_col.insert_many(
+        [
+            {"_id": f"pw-{u}", "org_id": "org-p2", "uid": u, "date": "2026-11-18", "title": "S", "sport": "cyclisme",
+             "steps": [], "status": "planned", "created_at": datetime.now(UTC), "updated_at": datetime.now(UTC)}
+            for u in ("ath-p2", "ath-hors")
+        ]
+    )
+    url = "/v1/orgs/org-p2/calendar?from=2026-11-16&to=2026-11-22"
+
+    r = await client.get(f"{url}&group_id=grp-p2")
+    assert r.status_code == 200
+    assert [p["uid"] for p in r.json()["planned_workouts"]] == ["ath-p2"]
+
+    assert (await client.get(f"{url}&group_id=inconnu")).status_code == 404
+
+    # Un sportif ne voit que ses séances, même en demandant un groupe
+    mock_claims["uid"] = "ath-hors"
+    r = await client.get(f"{url}&group_id=grp-p2")
+    assert [p["uid"] for p in r.json()["planned_workouts"]] == ["ath-hors"]
+

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import {
   ActionIcon,
   Avatar,
@@ -262,6 +262,7 @@ export function CalendarPage() {
   const [params, setParams] = useSearchParams();
   const selectedUid = params.get("uid") ?? "";
   const setSelectedUid = (uid: string) => setParams({ uid }, { replace: true });
+  const selectedGroupId = params.get("group") ?? "";
   const [anchor, setAnchor] = useState(() => {
     const d = fromIso(params.get("date") ?? "");
     return mondayOf(Number.isNaN(d.getTime()) ? new Date() : d);
@@ -354,8 +355,28 @@ export function CalendarPage() {
       ? selectedUid
       : ""
     : (me?.uid ?? "");
-  /* Comme les séances : seulement ceux du sportif affiché (le tableau de bord montre tout le club) */
-  const pendingGoals = allPendingGoals.filter((g) => g.uid === effectiveUid);
+  const { data: groupsData } = useQuery<{ groups: { id: string; name: string }[] }>({
+    queryKey: ["groups", orgId],
+    queryFn: () => apiFetch<{ groups: { id: string; name: string }[] }>(`/v1/orgs/${orgId}/groups`),
+    enabled: Boolean(orgId && isStaff),
+  });
+  const groups = groupsData?.groups ?? [];
+  const groupId = isStaff && !effectiveUid && groups.some((g) => g.id === selectedGroupId) ? selectedGroupId : "";
+  const groupAthletes = athletes
+    .filter((a) => groupId && a.group_ids?.includes(groupId))
+    .sort((a, b) => memberName(a).localeCompare(memberName(b), "fr"));
+  const nameOf = (uid: string) => {
+    const m = athletes.find((a) => a.uid === uid);
+    return m ? memberName(m) : "";
+  };
+  const chooseGroup = (id: string) => {
+    if (view === "month") changeView("week"); // la vue d'un groupe se lit à la semaine
+    setParams({ group: id }, { replace: true });
+  };
+  /* Comme les séances : seulement ceux affichés (le tableau de bord montre tout le club) */
+  const pendingGoals = allPendingGoals.filter((g) =>
+    groupId ? groupAthletes.some((a) => a.uid === g.uid) : g.uid === effectiveUid
+  );
   const selectedAthlete = athletes.find((a) => a.uid === effectiveUid);
   const selectedName = isStaff ? (selectedAthlete ? memberName(selectedAthlete) : "") : "";
 
@@ -366,13 +387,14 @@ export function CalendarPage() {
   });
 
   const { data: cal } = useQuery<CalendarResponse>({
-    queryKey: ["calendar", orgId, fromStr, toStr, effectiveUid],
+    queryKey: ["calendar", orgId, fromStr, toStr, effectiveUid, groupId],
     queryFn: () => {
       const q = new URLSearchParams({ from: fromStr, to: toStr });
       if (effectiveUid) q.set("uid", effectiveUid);
+      if (groupId) q.set("group_id", groupId);
       return apiFetch<CalendarResponse>(`/v1/orgs/${orgId}/calendar?${q.toString()}`);
     },
-    enabled: Boolean(orgId) && (!isStaff || Boolean(effectiveUid)),
+    enabled: Boolean(orgId) && (!isStaff || Boolean(effectiveUid || groupId)),
   });
 
   const planned = cal?.planned_workouts ?? [];
@@ -513,7 +535,7 @@ export function CalendarPage() {
 
   const openPendingGoal = (g: GoalItem) => {
     setListKind(null);
-    setSelectedUid(g.uid);
+    if (!groupId) setSelectedUid(g.uid);
     showDate(g.date);
     setGoalDetail(g);
   };
@@ -771,13 +793,13 @@ export function CalendarPage() {
 
   const noAthlete = isStaff && membersData && athletes.length === 0;
   /* Le coach n'a encore choisi personne : ni période, ni totaux, ni ajout */
-  const nobodyChosen = isStaff && !noAthlete && !effectiveUid;
+  const nobodyChosen = isStaff && !noAthlete && !effectiveUid && !groupId;
 
   return (
     <Stack gap="md">
       <Group justify="space-between" align="center" wrap="wrap">
         <Title order={2}>{isStaff ? "Calendrier" : "Mon calendrier"}</Title>
-        <Group gap="xs" display={nobodyChosen ? "none" : undefined}>
+        <Group gap="xs" display={nobodyChosen || groupId ? "none" : undefined}>
           <Tooltip label="Une compétition ou une échéance visée (ex : un marathon)" withArrow multiline w={220}>
             <Button
               variant="light"
@@ -803,7 +825,7 @@ export function CalendarPage() {
       <Paper withBorder radius="md" p="sm">
         <Group justify="space-between" wrap="wrap" gap="sm">
           {isStaff ? (
-            <Group gap="sm" wrap="nowrap">
+            <Group gap="sm" wrap="wrap">
               <Avatar radius="xl" color="blue" size={40}>
                 {initials(selectedName)}
               </Avatar>
@@ -825,12 +847,33 @@ export function CalendarPage() {
                   data={athletes.map((m) => ({ value: m.uid, label: memberName(m) }))}
                 />
               </div>
+              {groups.length > 0 && (
+                <div>
+                  <Text size="xs" fw={700} tt="uppercase" mb={4} style={{ letterSpacing: "0.06em", color: "var(--vl-cyan)" }}>
+                    Ou d&apos;un groupe
+                  </Text>
+                  <Select
+                    size="sm"
+                    w={200}
+                    aria-label="Choisir le groupe"
+                    searchable
+                    allowDeselect={false}
+                    placeholder="Choisir un groupe"
+                    value={groupId || null}
+                    onChange={(v) => {
+                      if (v) chooseGroup(v);
+                    }}
+                    data={groups.map((g) => ({ value: g.id, label: g.name }))}
+                  />
+                </div>
+              )}
             </Group>
           ) : (
             <Text fw={600}>Votre planning d&apos;entraînement</Text>
           )}
           <Group gap="xs" wrap="wrap" display={nobodyChosen ? "none" : undefined}>
             <SegmentedControl
+              display={groupId ? "none" : undefined}
               size="xs"
               value={view}
               onChange={(v) => changeView(v as "week" | "month")}
@@ -859,7 +902,7 @@ export function CalendarPage() {
               <CalendarDays size={24} />
             </ThemeIcon>
             <Text fw={700} ta="center">
-              Choisissez un sportif pour afficher son calendrier
+              Choisissez un sportif ou un groupe pour afficher le calendrier
             </Text>
           </Stack>
         </Paper>
@@ -957,6 +1000,62 @@ export function CalendarPage() {
             </Text>
           </Stack>
         </Paper>
+      ) : groupId ? (
+        groupAthletes.length === 0 ? (
+          <Text size="sm" c="dimmed" ta="center" py="xl">
+            Aucun sportif dans ce groupe. Ajoutez-en depuis la page Groupes.
+          </Text>
+        ) : (
+          <div className="vl-cal-group">
+            <div />
+            {days.map((d) => (
+              <Text key={d} size="sm" fw={700} tt="capitalize" ta="center" c={d === today ? "blue" : undefined}>
+                {shortDay(d)}
+              </Text>
+            ))}
+            {groupAthletes.map((a) => (
+              <Fragment key={a.uid}>
+                <Button
+                  className="vl-cal-who"
+                  variant="subtle"
+                  justify="flex-start"
+                  px={6}
+                  h="auto"
+                  mih={56}
+                  title="Voir son calendrier"
+                  onClick={() => setSelectedUid(a.uid)}
+                >
+                  <Text size="sm" fw={700} ta="left" style={{ whiteSpace: "normal" }}>
+                    {memberName(a)}
+                  </Text>
+                </Button>
+                {days.map((d) => (
+                  <Paper
+                    key={d}
+                    withBorder
+                    radius="md"
+                    p={4}
+                    style={{
+                      background: d === today ? "rgba(24,171,248,0.07)" : "var(--vl-bg-2, #0f1318)",
+                      borderColor: d === today ? "#18abf8" : undefined,
+                    }}
+                  >
+                    <Stack gap={4}>
+                      {goals.filter((g) => g.uid === a.uid && g.date === d).map(goalChip)}
+                      {planned
+                        .filter((w) => w.uid === a.uid && w.date === d)
+                        .sort((x, y) => (x.start_time ?? "99:99").localeCompare(y.start_time ?? "99:99"))
+                        .map((w) => (
+                          <WorkoutCard key={w.id} w={w} onOpen={(x) => setDetailId(x.id)} />
+                        ))}
+                      {looseActivities.filter((x) => x.uid === a.uid && x.date === d).map(activityCard)}
+                    </Stack>
+                  </Paper>
+                ))}
+              </Fragment>
+            ))}
+          </div>
+        )
       ) : view === "week" ? (
         <div className="vl-cal-week">
           {days.map((d) => {
@@ -1112,7 +1211,7 @@ export function CalendarPage() {
       )}
 
       {/* Détail d'une séance */}
-      <Modal opened={Boolean(detail)} onClose={() => setDetailId(null)} title={detail?.title ?? ""} size="md">
+      <Modal opened={Boolean(detail)} onClose={() => setDetailId(null)} title={detail ? [detail.title, groupId && nameOf(detail.uid)].filter(Boolean).join(" · ") : ""} size="md">
         {detail && (
           <Stack gap="sm">
             <Group gap="xs" wrap="wrap">
@@ -1236,7 +1335,7 @@ export function CalendarPage() {
 
                 {isStaff && !detail.activity_id && (
                   <>
-                    {looseActivities.length > 0 && (
+                    {looseActivities.some((a) => a.uid === detail.uid) && (
                       <Group align="flex-end" gap="xs" wrap="nowrap">
                         <Select
                           label="Relier à une sortie"
@@ -1244,7 +1343,7 @@ export function CalendarPage() {
                           style={{ flex: 1 }}
                           value={linkActivityId}
                           onChange={setLinkActivityId}
-                          data={looseActivities.map((a) => ({
+                          data={looseActivities.filter((a) => a.uid === detail.uid).map((a) => ({
                             value: a.id,
                             label: `${a.title} · ${shortDay(a.date)} · ${fmtDur(a.duration_s)}`,
                           }))}
@@ -1682,6 +1781,7 @@ export function CalendarPage() {
                         {w.title}
                       </Text>
                       <Text size="xs" c="dimmed" tt="capitalize">
+                        {groupId ? `${nameOf(w.uid)} · ` : ""}
                         {longDate(w.date)}
                         {w.start_time ? ` · ${w.start_time}` : ""}
                       </Text>
