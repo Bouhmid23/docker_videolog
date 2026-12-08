@@ -34,6 +34,7 @@ import { confirmAction } from "../../components/ui/confirm";
 import { ApiError, apiFetch } from "../../lib/api";
 import { SPORTS, formatSportLabel } from "../../lib/constants";
 import { effortLevel, sessionEffort } from "../../lib/effort";
+import { planColor } from "../../lib/planColor";
 import { summarizeBlocks } from "../../lib/workoutText";
 import { auth } from "../../lib/firebase";
 import { sportVisual } from "../../lib/sportVisual";
@@ -124,8 +125,6 @@ const PRIORITY_COLOR: Record<string, string> = { A: "yellow", B: "orange", C: "g
 
 /* ───────── Carte d'une séance (vue semaine) ───────── */
 
-/* Une couleur par plan, différente des couleurs de statut */
-const PLAN_COLORS = ["#9775fa", "#f783ac", "#66d9e8", "#a9e34b", "#748ffc", "#e599f7"];
 type PlanTag = { name: string; color: string };
 const DELETED_PLAN: PlanTag = { name: "Plan supprimé", color: "#98a3b0" };
 
@@ -351,11 +350,8 @@ export function CalendarPage() {
   });
   const planOf = (w: PlannedWorkout): PlanTag | undefined => {
     if (!w.plan_id || !plansData) return undefined;
-    // l'ordre de création donne à chaque plan une couleur stable
-    const ids = plansData.items.map((p) => p.id).reverse();
-    const i = ids.indexOf(w.plan_id);
     const found = plansData.items.find((p) => p.id === w.plan_id);
-    return found ? { name: found.name, color: PLAN_COLORS[i % PLAN_COLORS.length] } : DELETED_PLAN;
+    return found ? { name: found.name, color: planColor(plansData.items, found.id) } : DELETED_PLAN;
   };
   const originOf = (w: PlannedWorkout) => {
     if (w.plan_id) {

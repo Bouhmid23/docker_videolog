@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Alert, Button, Group, Select, Stack, Text, TextInput } from "@mantine/core";
+import { Alert, Button, Group, List, Select, Stack, Text, TextInput } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { TriangleAlert } from "lucide-react";
@@ -115,14 +115,21 @@ export function ApplyPlanForm({ orgId, plan, onClose }: { orgId: string; plan: T
           Aucun sportif dans ce groupe.
         </Text>
       )}
-      {targets.length > 0 && first && (
-        <Text size="sm">
-          <b>
-            {count} séance{count > 1 ? "s" : ""}
-          </b>{" "}
-          pour <b>{listNames(targets.map(memberName))}</b>
-          {targets.length > 1 ? " (chacun)" : ""}, {first === last ? `le ${label(first)}` : `du ${label(first)} au ${label(last)}`}.
-        </Text>
+      {targets.length > 0 && first && count > 0 && (
+        <div>
+          <Text size="sm">
+            Plan {first === last ? `du ${label(first)}` : `du ${label(first)} au ${label(last)}`} :{" "}
+            <b>
+              {count} séance{count > 1 ? "s" : ""} prévue{count > 1 ? "s" : ""}
+            </b>{" "}
+            {targets.length > 1 ? "pour chacun" : "pour"} :
+          </Text>
+          <List size="sm" mt={4}>
+            {targets.map((t) => (
+              <List.Item key={t.uid}>{memberName(t)}</List.Item>
+            ))}
+          </List>
+        </div>
       )}
       {targets.length > 0 && first && first < iso(new Date()) && (
         <Text size="sm" c="orange">
