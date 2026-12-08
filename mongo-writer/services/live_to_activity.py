@@ -58,15 +58,6 @@ async def convert_room_to_activities(room_name: str) -> list[dict[str, Any]]:
             continue
         by_participant.setdefault(uid_clean, []).append(d)
 
-    recordings = (
-        await db_mod.recs.find(
-            {"room_name": room_name, "status": {"$in": ["completed", "EGRESS_COMPLETE"]}},
-            {"_id": 0},
-        )
-        .sort("started_at", -1)
-        .to_list(10)
-    )
-
     planned_sport = ((room.get("planned_workout_snapshot") or {}).get("sport")) or room.get("sport")
 
     created_activities: list[dict[str, Any]] = []
@@ -184,6 +175,19 @@ async def convert_room_to_activities(room_name: str) -> list[dict[str, Any]]:
         await match_activity_to_planned(act_doc)
         await recompute_pmc(org_id, uid)
 
+        # La vidéo de ce sportif seulement ; une vidéo sans personne désignée (salle entière) vaut pour tous.
+        recordings = (
+            await db_mod.recs.find(
+                {
+                    "room_name": room_name,
+                    "status": {"$in": ["completed", "EGRESS_COMPLETE"]},
+                    "participant_uid": {"$in": [uid, None]},
+                },
+                {"_id": 0},
+            )
+            .sort("started_at", -1)
+            .to_list(10)
+        )
         for rec in recordings:
             files = rec.get("files") or []
             if not files:

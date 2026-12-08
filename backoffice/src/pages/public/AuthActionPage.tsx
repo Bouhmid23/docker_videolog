@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { Alert, Anchor, Button, Container, Group, Image, Paper, Stack, Text, Title } from "@mantine/core";
-import { applyActionCode } from "firebase/auth";
+import { Alert, Anchor, Button, Container, Group, Image, Paper, PasswordInput, Stack, Text, Title } from "@mantine/core";
+import { applyActionCode, confirmPasswordReset } from "firebase/auth";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../auth/AuthProvider";
 import { auth } from "../../lib/firebase";
@@ -15,13 +15,16 @@ export function AuthActionPage() {
 
   const mode = params.get("mode");
   const oobCode = params.get("oobCode");
-  const supported = mode === "verifyEmail" && !!oobCode;
+  const reset = mode === "resetPassword";
+  const supported = (mode === "verifyEmail" || reset) && !!oobCode;
+  const [password, setPassword] = useState("");
 
   const handleConfirm = async () => {
     if (!oobCode) return;
     setStatus("loading");
     try {
-      await applyActionCode(auth, oobCode);
+      if (reset) await confirmPasswordReset(auth, oobCode, password);
+      else await applyActionCode(auth, oobCode);
       setStatus("done");
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
@@ -64,7 +67,39 @@ export function AuthActionPage() {
             </>
           )}
 
-          {supported && (status === "idle" || status === "loading" || status === "error") && (
+          {supported && reset && (status === "idle" || status === "loading" || status === "error") && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleConfirm();
+              }}
+            >
+              <Stack>
+                <Title order={3} ta="center">
+                  Choisissez un nouveau mot de passe
+                </Title>
+                {status === "error" && (
+                  <Alert color="red" variant="light">
+                    Le changement a échoué. Choisissez un mot de passe d'au moins 6 caractères et réessayez.
+                  </Alert>
+                )}
+                <PasswordInput
+                  label="Nouveau mot de passe"
+                  description="Au moins 6 caractères."
+                  required
+                  minLength={6}
+                  autoComplete="new-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.currentTarget.value)}
+                />
+                <Button type="submit" fullWidth loading={status === "loading"}>
+                  Enregistrer
+                </Button>
+              </Stack>
+            </form>
+          )}
+
+          {supported && !reset && (status === "idle" || status === "loading" || status === "error") && (
             <>
               <Title order={3} ta="center">
                 Confirmez votre adresse e-mail
@@ -83,7 +118,7 @@ export function AuthActionPage() {
             </>
           )}
 
-          {supported && status === "done" && (
+          {supported && !reset && status === "done" && (
             <>
               <Alert color="green" variant="light">
                 Adresse confirmée. Votre compte est activé.
@@ -94,7 +129,29 @@ export function AuthActionPage() {
             </>
           )}
 
-          {supported && status === "invalid" && (
+          {supported && reset && status === "done" && (
+            <>
+              <Alert color="green" variant="light">
+                Mot de passe changé. Vous pouvez vous connecter, ici ou dans l'application.
+              </Alert>
+              <Button fullWidth component={Link} to="/login">
+                Se connecter
+              </Button>
+            </>
+          )}
+
+          {supported && reset && status === "invalid" && (
+            <>
+              <Alert color="orange" variant="light">
+                Ce lien a expiré ou a déjà été utilisé.
+              </Alert>
+              <Button fullWidth component={Link} to="/forgot-password">
+                Demander un nouveau lien
+              </Button>
+            </>
+          )}
+
+          {supported && !reset && status === "invalid" && (
             <>
               <Alert color="orange" variant="light">
                 Ce lien a expiré ou a déjà été utilisé. Connectez-vous pour recevoir un nouveau lien de

@@ -102,6 +102,10 @@ class OnboardingIn(BaseModel):
         return self
 
 
+class PasswordResetIn(BaseModel):
+    email: str = Field(min_length=3, max_length=254, pattern=r"^\s*[^@\s]+@[^@\s]+\.[^@\s]+\s*$")
+
+
 class MeUpdateIn(BaseModel):
     first_name: str | None = Field(default=None, min_length=1, max_length=80)
     last_name: str | None = Field(default=None, min_length=1, max_length=80)

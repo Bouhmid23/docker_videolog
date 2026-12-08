@@ -10,9 +10,8 @@ import {
   TextInput,
   Title,
 } from "@mantine/core";
-import { sendPasswordResetEmail } from "firebase/auth";
 import { Link } from "react-router-dom";
-import { auth } from "../../lib/firebase";
+import { apiFetch } from "../../lib/api";
 
 export function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
@@ -25,7 +24,7 @@ export function ForgotPasswordPage() {
     setError(null);
     setLoading(true);
     try {
-      await sendPasswordResetEmail(auth, email.trim());
+      await apiFetch("/v1/auth/password-reset", { method: "POST", body: JSON.stringify({ email: email.trim() }) });
       setSent(true);
     } catch {
       setError("Impossible d'envoyer l'e-mail de réinitialisation.");

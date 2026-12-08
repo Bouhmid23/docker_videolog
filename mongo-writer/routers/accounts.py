@@ -1,40 +1,45 @@
 """Routes /v1/me : profil utilisateur, onboarding club/coach privé et profil sportif."""
 from datetime import UTC, datetime, timedelta
+import logging
 import os
 import uuid
 from urllib.parse import parse_qs, quote, urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 
 from auth_firebase import (
     Account,
     current_account,
+    generate_reset_link,
     generate_verification_link,
     require_verified_email,
 )
 import db as db_mod
 from db import memberships_col, orgs_col, users_col, verification_emails_col
-from mailer import send_verification_email, smtp_configured
+from mailer import send_password_reset_email, send_verification_email, smtp_configured
 from models import (
     AthleteProfileIn,
     CoachProfileIn,
     HEALTH_CONSENT_VERSION,
     MeUpdateIn,
     OnboardingIn,
+    PasswordResetIn,
 )
 
 router = APIRouter(prefix="/v1/me", tags=["accounts"])
+public_router = APIRouter(prefix="/v1/auth", tags=["accounts"])
+log = logging.getLogger(__name__)
 
 APP_PUBLIC_URL = os.environ.get("APP_PUBLIC_URL", "https://app.videolog.app").rstrip("/")
 VERIFICATION_COOLDOWN_S = 60
 
 
-def portal_verification_link(firebase_link: str) -> str:
-    """Lien vers la page de confirmation du portail (bouton explicite), à partir du lien Firebase."""
+def portal_verification_link(firebase_link: str, mode: str = "verifyEmail") -> str:
+    """Lien vers la page du portail (bouton explicite), à partir du lien Firebase."""
     code = parse_qs(urlparse(firebase_link).query).get("oobCode", [""])[0]
     if not code:
         return firebase_link
-    return f"{APP_PUBLIC_URL}/auth/action?mode=verifyEmail&oobCode={quote(code, safe='')}"
+    return f"{APP_PUBLIC_URL}/auth/action?mode={mode}&oobCode={quote(code, safe='')}"
 
 
 def _serialize_dt(value):
@@ -497,4 +502,33 @@ async def send_my_verification_email(account: Account = Depends(current_account)
     if not sent:
         await verification_emails_col.delete_one({"_id": account.uid})   # pas de délai d'attente après un échec
         raise HTTPException(status_code=502, detail="Impossible d'envoyer l'e-mail de confirmation.")
+    return {"status": "sent"}
+
+
+async def _send_reset(email: str) -> None:
+    try:
+        link = await generate_reset_link(email, f"{APP_PUBLIC_URL}/login")
+        await send_password_reset_email(email, portal_verification_link(link, "resetPassword"))
+    except Exception:
+        # Adresse inconnue comprise : la réponse ne doit pas dire si un compte existe.
+        log.warning("E-mail de mot de passe non envoyé", exc_info=True)
+
+
+@public_router.post("/password-reset")
+async def request_password_reset(body: PasswordResetIn, background: BackgroundTasks):
+    """Public (la personne n'est pas connectée) : un envoi par adresse et par minute."""
+    if not smtp_configured():
+        raise HTTPException(status_code=503, detail="L'envoi d'e-mails n'est pas configuré.")
+    email = body.email.strip().lower()
+    key = f"reset:{email}"
+    now = datetime.now(UTC)
+    last = await verification_emails_col.find_one({"_id": key})
+    last_at = last.get("sent_at") if last else None
+    if isinstance(last_at, datetime):
+        if last_at.tzinfo is None:
+            last_at = last_at.replace(tzinfo=UTC)
+        if (now - last_at).total_seconds() < VERIFICATION_COOLDOWN_S:
+            return {"status": "sent"}
+    await verification_emails_col.update_one({"_id": key}, {"$set": {"sent_at": now}}, upsert=True)
+    background.add_task(_send_reset, email)
     return {"status": "sent"}

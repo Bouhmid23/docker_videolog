@@ -47,6 +47,7 @@ async def lifespan(application: FastAPI):
 app = FastAPI(title="Videolog Dashboard API", docs_url=None, lifespan=lifespan)
 
 app.include_router(accounts.router)
+app.include_router(accounts.public_router)
 app.include_router(directory.router)
 app.include_router(organizations.router)
 app.include_router(invitations.router)

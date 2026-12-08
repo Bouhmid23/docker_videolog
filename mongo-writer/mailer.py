@@ -194,6 +194,25 @@ async def send_join_request_decision_email(
     return await _send_email(to_email, subject, text_body, html_body)
 
 
+async def send_password_reset_email(to_email: str, reset_url: str) -> bool:
+    """E-mail « mot de passe oublié », envoyé par notre SMTP plutôt que par Firebase."""
+    subject = "Choisissez un nouveau mot de passe — Videolog"
+    text_body = (
+        "Bonjour,\n\n"
+        "Pour choisir un nouveau mot de passe Videolog, ouvrez ce lien (valable 1 heure) :\n"
+        f"{reset_url}\n\n"
+        "Vous n'avez rien demandé ? Ignorez ce message, votre mot de passe ne change pas.\n"
+    )
+    html_body = render(
+        title="Choisissez un nouveau mot de passe",
+        preview="Un lien pour changer votre mot de passe VideoLog.",
+        content_html=paragraph("Vous avez demandé à changer le mot de passe de votre compte VideoLog."),
+        button=("Choisir mon mot de passe", reset_url),
+        footer="Ce lien est valable 1 heure. Vous n'avez rien demandé ? Ignorez ce message.",
+    )
+    return await _send_email(to_email, subject, text_body, html_body)
+
+
 async def send_verification_email(to_email: str, verify_url: str) -> bool:
     """E-mail de confirmation d'adresse, envoyé par notre SMTP (domaine videolog.app) plutôt que par Firebase."""
     subject = "Confirmez votre adresse e-mail — Videolog"
