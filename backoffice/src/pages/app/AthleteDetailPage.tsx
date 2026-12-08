@@ -41,7 +41,8 @@ import { SessionCards } from "../../components/athlete/SessionCards";
 import { WeekStrip, mondayOfThisWeek, ymd } from "../../components/athlete/WeekStrip";
 import { PmcChart } from "../../components/analysis/PmcChart";
 import { ThresholdsCard } from "../../components/analysis/ThresholdsCard";
-import { daysSince, formatLastActivity, getAthleteStatus } from "../../components/dashboard/athleteStatus";
+import { STATUS, statusOf } from "../../components/athlete/form";
+import { daysSince, formatLastActivity } from "../../components/dashboard/athleteStatus";
 import { Help } from "../../components/ui/Help";
 import { PageSkeleton } from "../../components/ui/Skeletons";
 import { ApiError, apiFetch } from "../../lib/api";
@@ -178,7 +179,7 @@ function Empty({ children }: { children: ReactNode }) {
   );
 }
 
-/** Échelle de la forme du jour : rouge (surcharge) → vert (reposé), avec un repère à la valeur actuelle. */
+/** Échelle de fraîcheur : rouge (très fatigué), gris (normal), vert (reposé), avec un repère à la valeur actuelle. */
 function FormScale({ value }: { value: number }) {
   const pct = Math.max(2, Math.min(98, ((value + 40) / 65) * 100));
   return (
@@ -189,7 +190,7 @@ function FormScale({ value }: { value: number }) {
           inset: "2px 0",
           borderRadius: 999,
           background:
-            "linear-gradient(90deg,#fa5252 0 23%,#ff922b 23% 46%,#4a5868 46% 69%,#3ddc97 69% 100%)",
+            "linear-gradient(90deg,#fa5252 0 23%,#4a5868 23% 69%,#3ddc97 69% 100%)",
           opacity: 0.85,
         }}
       />
@@ -317,7 +318,8 @@ export function AthleteDetailPage() {
   const user = data?.user;
   const profile = user?.athlete_profile;
   const row = overview?.athletes.find((a) => a.uid === uid);
-  const status = row ? getAthleteStatus(row) : null;
+  const formKey = row ? statusOf(row.tss_7d > 0 || row.ctl >= 1, row.tsb) : null;
+  const status = formKey ? STATUS[formKey] : null;
   const age = ageFromBirthDate(profile?.birth_date);
   const groupNames = (data?.group_ids ?? [])
     .map((id) => groupsData?.groups.find((g) => g.id === id)?.name)
@@ -364,14 +366,14 @@ export function AthleteDetailPage() {
         points.push({
           color: "red",
           icon: TriangleAlert,
-          text: "Très fatigué par rapport à sa condition : pensez à alléger les prochaines séances.",
+          text: "Très fatigué par rapport à son niveau : pensez à alléger les prochaines séances.",
         });
       }
       if (row.flags.includes("high_ramp")) {
         points.push({
           color: "orange",
           icon: TriangleAlert,
-          text: `Sa charge augmente très vite (+${row.ramp_rate.toFixed(1)} points de condition par semaine).`,
+          text: `Sa charge augmente très vite (+${row.ramp_rate.toFixed(1)} points de niveau par semaine).`,
         });
       }
       if (row.flags.includes("high_fatigue")) {
@@ -409,7 +411,7 @@ export function AthleteDetailPage() {
         points.push({
           color: "teal",
           icon: CircleCheck,
-          text: row.tsb >= 5 ? "Rien à signaler : bien reposé, prêt pour une séance exigeante." : "Rien à signaler.",
+          text: formKey === "rested" ? "Rien à signaler : bien reposé, prêt pour une séance exigeante." : "Rien à signaler.",
         });
       }
     }
@@ -422,22 +424,14 @@ export function AthleteDetailPage() {
     });
   }
 
-  const formLabel = row
-    ? row.tsb < -25
-      ? "Surcharge"
-      : row.tsb >= 5
-        ? "Bien reposé"
-        : row.tsb >= -10
-          ? "Équilibré"
-          : "Un peu fatigué"
-    : "";
+  const formLabel = status?.label ?? "";
   const pmcItems = pmc?.items ?? [];
   const ctlWeekAgo = pmcItems.length > 7 ? pmcItems[pmcItems.length - 8].ctl : null;
   const ctlDelta = row && ctlWeekAgo !== null ? Math.round(row.ctl - ctlWeekAgo) : null;
   const usualWeek = row ? row.ctl * 7 : 0;
   const loadRatio = row && usualWeek >= 35 ? row.tss_7d / usualWeek : null;
   const loadColor = loadRatio === null ? "#98a3b0" : loadRatio > 1.3 ? "#fa5252" : loadRatio >= 0.8 ? "#3ddc97" : "#98a3b0";
-  const formColor = row ? (row.tsb < -25 ? "#fa5252" : row.tsb < -10 ? "#ff922b" : row.tsb >= 5 ? "#3ddc97" : "#eef2f6") : "#eef2f6";
+  const formColor = formKey === "tired" ? "#fa5252" : formKey === "rested" ? "#3ddc97" : "#eef2f6";
 
   return (
     <Stack gap="md">
@@ -458,7 +452,7 @@ export function AthleteDetailPage() {
           <div className="vl-idcard-banner">
             {status && (
               <Badge color={status.color} variant="filled" size="md" style={{ position: "absolute", top: 12, right: 12 }}>
-                {status.label}
+                {status.face} {status.label}
               </Badge>
             )}
           </div>
@@ -579,13 +573,13 @@ export function AthleteDetailPage() {
           <Kpi
             icon={Gauge}
             accent={formColor}
-            label="Forme du jour"
+            label="Fraîcheur"
             value={row.tsb.toFixed(0)}
             valueColor={formColor}
             sub={formLabel}
             subColor={formColor}
             visual={<FormScale value={row.tsb} />}
-            help="Condition moins fatigue. Positif : bien reposé. Très négatif (sous -25) : surcharge, pensez à alléger. Le point blanc montre où il se situe."
+            help="Niveau moins fatigue. Au-dessus de +5 : reposé. De -25 à +5 : entraînement normal. En dessous de -25 : très fatigué. Le point blanc montre où il se situe."
           />
           <Kpi
             icon={CalendarCheck}
@@ -610,18 +604,18 @@ export function AthleteDetailPage() {
           <Kpi
             icon={Activity}
             accent="#18abf8"
-            label="Condition physique"
+            label="Niveau"
             value={row.ctl.toFixed(0)}
             valueColor="#18abf8"
             sub={
               ctlDelta === null
-                ? "Forme de fond"
+                ? "6 dernières semaines"
                 : ctlDelta === 0
                   ? "Stable sur 7 jours"
                   : `${ctlDelta > 0 ? "▲ +" : "▼ "}${ctlDelta} en 7 jours`
             }
             subColor={ctlDelta === null || ctlDelta === 0 ? undefined : ctlDelta > 0 ? "#3ddc97" : "#ff922b"}
-            help="Forme de fond accumulée sur environ 6 semaines. Elle monte avec un entraînement régulier et baisse après des semaines sans séances. La flèche compare à il y a 7 jours."
+            help="L'entraînement accumulé sur environ 6 semaines. Elle monte avec un entraînement régulier et baisse après des semaines sans séances. La flèche compare à il y a 7 jours."
           />
           <Kpi
             icon={Zap}

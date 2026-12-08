@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../../auth/AuthProvider";
+import { ActionPanel, type Panel } from "../../components/dashboard/ActionPanel";
 import { SideDrawers, type SideDrawer } from "../../components/analysis/SideDrawers";
 import { rowStatus, STATUS, type StatusKey } from "../../components/athlete/form";
 import { daysUntil } from "../../components/athlete/NextWorkout";
@@ -45,6 +46,7 @@ import type {
   CoachOverviewRow,
   GoalItem,
   NotificationItem,
+  OrgMember,
   PlannedWorkout,
   SessionItem,
 } from "../../types";
@@ -62,7 +64,7 @@ const namesOf = (names: string[]) =>
 function Line({ to, title, detail, onClick }: { to: string; title: string; detail: string; onClick?: () => void }) {
   return (
     <UnstyledButton component={Link} to={to} onClick={onClick}>
-      <Paper withBorder radius="md" p="sm">
+      <Paper withBorder radius="md" p="sm" className="vl-row">
         <Group justify="space-between" wrap="nowrap">
           <div style={{ minWidth: 0 }}>
             <Text size="sm" fw={600} truncate>
@@ -94,7 +96,8 @@ function DrawerList({ title, empty, children }: { title: string; empty: string; 
   );
 }
 
-type Todo = { key: string; icon: LucideIcon; color: string; text: string; to: string };
+/** Une ligne mène soit à une page, soit à un panneau pour agir sur place. */
+type Todo = { key: string; icon: LucideIcon; color: string; text: string } & ({ to: string } | { panel: Panel });
 
 function CoachDashboard({ orgId, sessions }: { orgId: string; sessions: SessionItem[] }) {
   const { me } = useAuth();
@@ -115,6 +118,16 @@ function CoachDashboard({ orgId, sessions }: { orgId: string; sessions: SessionI
     queryKey: ["dashboard-today", orgId, todayIso],
     queryFn: () => apiFetch(`/v1/orgs/${orgId}/calendar?from=${todayIso}&to=${todayIso}`),
   });
+  const isoIn = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+  const { data: week } = useQuery<CalendarResponse>({
+    queryKey: ["dashboard-week", orgId, todayIso],
+    queryFn: () => apiFetch(`/v1/orgs/${orgId}/calendar?from=${isoIn(-7)}&to=${isoIn(7)}`),
+  });
+  const { data: members } = useQuery<{ members: OrgMember[] }>({
+    queryKey: ["members", orgId, "athlete"],
+    queryFn: () => apiFetch(`/v1/orgs/${orgId}/members?role=athlete`),
+  });
+  const [panel, setPanel] = useState<Panel | null>(null);
   const { data: goalsData } = useQuery<{ items: GoalItem[] }>({
     queryKey: ["goals", orgId, "all"],
     queryFn: () => apiFetch(`/v1/orgs/${orgId}/goals`),
@@ -138,7 +151,7 @@ function CoachDashboard({ orgId, sessions }: { orgId: string; sessions: SessionI
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["my-notifications"] }),
   });
 
-  const loading = !kpis || !overview || !todayCal;
+  const loading = !kpis || !overview || !todayCal || !week;
   const team = kpis?.athletes ?? [];
   const names = new Map(team.map((a) => [a.uid, a.name]));
   const nameOf = (uid: string) => names.get(uid) ?? "Sportif";
@@ -181,6 +194,11 @@ function CoachDashboard({ orgId, sessions }: { orgId: string; sessions: SessionI
   const toConfirm = rows.filter((a) => (a.missed_workouts_7d ?? 0) > 0);
   const toConfirmTotal = toConfirm.reduce((n, a) => n + a.missed_workouts_7d, 0);
   const noThresholds = rows.filter((a) => a.has_thresholds === false && (a.activities_7d ?? 0) > 0);
+  const weekWorkouts = [...(week?.planned_workouts ?? [])]
+    .filter((w) => names.has(w.uid))
+    .sort((x, y) => x.date.localeCompare(y.date));
+  // La même règle que le compteur du serveur : passée, sans sortie reçue, et sans réponse du coach.
+  const unconfirmed = weekWorkouts.filter((w) => w.date < todayIso && w.status === "planned" && !w.activity_id);
   const athletePage = (list: { uid: string }[]) => (list.length === 1 ? `/app/athletes/${list[0].uid}` : "/app/performance");
 
   // Du plus urgent au moins urgent.
@@ -191,7 +209,7 @@ function CoachDashboard({ orgId, sessions }: { orgId: string; sessions: SessionI
       icon: HeartPulse,
       color: "red",
       text: `Alléger les séances de ${namesOf(tired.map((a) => a.name))} (très fatigué${tired.length > 1 ? "s" : ""})`,
-      to: tired.length === 1 ? `/app/performance?uid=${tired[0].uid}` : "/app/performance",
+      panel: { type: "tired", uids: tired.map((a) => a.uid) },
     });
   if (complaining.length)
     todos.push({
@@ -199,7 +217,7 @@ function CoachDashboard({ orgId, sessions }: { orgId: string; sessions: SessionI
       icon: MoonStar,
       color: "orange",
       text: `Prendre des nouvelles de ${namesOf(complaining.map((a) => a.name))} (fatigue ou mauvais sommeil signalé)`,
-      to: athletePage(complaining),
+      panel: { type: "news", uids: complaining.map((a) => a.uid) },
     });
   if (requests?.pending_count)
     todos.push({
@@ -215,7 +233,7 @@ function CoachDashboard({ orgId, sessions }: { orgId: string; sessions: SessionI
       icon: ClipboardCheck,
       color: "yellow",
       text: `Dire si ${plural(toConfirmTotal, "séance")} passée${toConfirmTotal > 1 ? "s ont" : " a"} eu lieu (${plural(toConfirm.length, "sportif")})`,
-      to: toConfirm.length === 1 ? `/app/calendar?uid=${toConfirm[0].uid}` : "/app/calendar",
+      panel: { type: "confirm" },
     });
   if (pendingGoals.length)
     todos.push({
@@ -223,7 +241,7 @@ function CoachDashboard({ orgId, sessions }: { orgId: string; sessions: SessionI
       icon: Trophy,
       color: "grape",
       text: `Noter le résultat de ${plural(pendingGoals.length, "objectif")}`,
-      to: pendingGoals.length === 1 ? `/app/calendar?uid=${pendingGoals[0].uid}` : "/app/calendar",
+      panel: { type: "goals" },
     });
   if (noThresholds.length)
     todos.push({
@@ -316,12 +334,7 @@ function CoachDashboard({ orgId, sessions }: { orgId: string; sessions: SessionI
   return (
     <SideDrawers drawers={drawers}>
       <Stack gap="md">
-        <div>
-          <Title order={2}>Bonjour{me?.user?.first_name ? ` ${me.user.first_name}` : ""}</Title>
-          <Text size="sm" c="dimmed">
-            {new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })}
-          </Text>
-        </div>
+        <Title order={2}>Bonjour{me?.user?.first_name ? ` ${me.user.first_name}` : ""}</Title>
 
         {open.slice(0, 2).map((x) => (
           <Paper key={x.room_name} withBorder radius="md" p="sm" style={{ borderColor: "var(--mantine-color-red-7)" }}>
@@ -340,6 +353,69 @@ function CoachDashboard({ orgId, sessions }: { orgId: string; sessions: SessionI
             </Group>
           </Paper>
         ))}
+
+        <Paper withBorder radius="md" p="md">
+          <Group justify="space-between" mb="sm">
+            <Group gap="xs">
+              <CalendarClock size={18} />
+              <Title order={4}>L&apos;équipe aujourd&apos;hui</Title>
+            </Group>
+            <Button size="compact-xs" variant="subtle" onClick={() => navigate("/app/performance")}>
+              Voir le détail
+            </Button>
+          </Group>
+          {team.length === 0 ? (
+            <Text size="sm" c="dimmed">
+              Aucun sportif pour le moment. Invitez-en un depuis « Invitations ».
+            </Text>
+          ) : (
+            <Grid gutter="sm">
+              {byStatus.map(({ key, list }) => (
+                <Grid.Col key={key} span={{ base: 6, md: 3 }}>
+                  <Paper
+                    withBorder
+                    radius="md"
+                    p="sm"
+                    h="100%"
+                    style={{ borderTop: `3px solid var(--mantine-color-${STATUS[key].color}-6)` }}
+                  >
+                    <Group gap="xs" wrap="nowrap">
+                      <Text fz={26} lh={1} aria-hidden>
+                        {STATUS[key].face}
+                      </Text>
+                      <Text fz={26} fw={700} lh={1}>
+                        {list.length}
+                      </Text>
+                      <Text size="sm" fw={600} lh={1.2}>
+                        {STATUS[key].label}
+                      </Text>
+                    </Group>
+                    <Avatar.Group mt={8} spacing={4}>
+                      {list.slice(0, 5).map((a) => (
+                        <Tooltip key={a.uid} label={a.name}>
+                          <Avatar
+                            component={Link}
+                            to={`/app/performance?uid=${a.uid}`}
+                            size={30}
+                            radius="xl"
+                            color={STATUS[key].color}
+                          >
+                            {initials(a.name)}
+                          </Avatar>
+                        </Tooltip>
+                      ))}
+                      {list.length > 5 && (
+                        <Avatar size={30} radius="xl">
+                          +{list.length - 5}
+                        </Avatar>
+                      )}
+                    </Avatar.Group>
+                  </Paper>
+                </Grid.Col>
+              ))}
+            </Grid>
+          )}
+        </Paper>
 
         <Grid gutter="md">
           <Grid.Col span={{ base: 12, lg: 6 }}>
@@ -369,10 +445,9 @@ function CoachDashboard({ orgId, sessions }: { orgId: string; sessions: SessionI
                   return (
                     <UnstyledButton
                       key={key}
-                      component={Link}
-                      to={list.length === 1 ? `/app/athletes/${list[0].uid}` : "/app/calendar"}
+                      onClick={() => setPanel({ type: "day", title: list[0].title, workouts: list })}
                     >
-                      <Paper withBorder radius="md" p="sm">
+                      <Paper withBorder radius="md" p="sm" className="vl-row">
                         <Group justify="space-between" wrap="nowrap" gap="sm">
                           <div style={{ minWidth: 0 }}>
                             <Text size="sm" fw={700} truncate>
@@ -417,9 +492,12 @@ function CoachDashboard({ orgId, sessions }: { orgId: string; sessions: SessionI
                     Rien en attente. Tout est à jour.
                   </Text>
                 )}
-                {(allTodos ? todos : todos.slice(0, MAX_TODOS)).map(({ key, icon: Icon, color, text, to }) => (
-                  <UnstyledButton key={key} component={Link} to={to}>
-                    <Paper withBorder radius="md" p="sm">
+                {(allTodos ? todos : todos.slice(0, MAX_TODOS)).map(({ key, icon: Icon, color, text, ...action }) => (
+                  <UnstyledButton
+                    key={key}
+                    onClick={() => ("panel" in action ? setPanel(action.panel) : navigate(action.to))}
+                  >
+                    <Paper withBorder radius="md" p="sm" className="vl-row">
                       <Group gap="sm" wrap="nowrap">
                         <ThemeIcon variant="light" color={color} radius="md" size={34}>
                           <Icon size={18} />
@@ -441,70 +519,18 @@ function CoachDashboard({ orgId, sessions }: { orgId: string; sessions: SessionI
             </Paper>
           </Grid.Col>
         </Grid>
-
-        <Paper withBorder radius="md" p="md">
-          <Group justify="space-between" mb="sm">
-            <Group gap="xs">
-              <CalendarClock size={18} />
-              <Title order={4}>L&apos;équipe aujourd&apos;hui</Title>
-            </Group>
-            <Button size="compact-xs" variant="subtle" onClick={() => navigate("/app/performance")}>
-              Voir le détail
-            </Button>
-          </Group>
-          {team.length === 0 ? (
-            <Text size="sm" c="dimmed">
-              Aucun sportif pour le moment. Invitez-en un depuis « Invitations ».
-            </Text>
-          ) : (
-            <Grid gutter="sm">
-              {byStatus.map(({ key, list }) => (
-                <Grid.Col key={key} span={{ base: 6, md: 3 }}>
-                  <Paper
-                    withBorder
-                    radius="md"
-                    p="sm"
-                    h="100%"
-                    style={{ borderTop: `3px solid var(--mantine-color-${STATUS[key].color}-6)` }}
-                  >
-                    <Group gap="xs" wrap="nowrap">
-                      <Text fz={26} lh={1} aria-hidden>
-                        {STATUS[key].face}
-                      </Text>
-                      <Text fz={26} fw={700} lh={1}>
-                        {list.length}
-                      </Text>
-                    </Group>
-                    <Text size="sm" fw={600} mt={6}>
-                      {STATUS[key].label}
-                    </Text>
-                    <Avatar.Group mt={8} spacing={4}>
-                      {list.slice(0, 5).map((a) => (
-                        <Tooltip key={a.uid} label={a.name}>
-                          <Avatar
-                            component={Link}
-                            to={`/app/performance?uid=${a.uid}`}
-                            size={30}
-                            radius="xl"
-                            color={STATUS[key].color}
-                          >
-                            {initials(a.name)}
-                          </Avatar>
-                        </Tooltip>
-                      ))}
-                      {list.length > 5 && (
-                        <Avatar size={30} radius="xl">
-                          +{list.length - 5}
-                        </Avatar>
-                      )}
-                    </Avatar.Group>
-                  </Paper>
-                </Grid.Col>
-              ))}
-            </Grid>
-          )}
-        </Paper>
       </Stack>
+      <ActionPanel
+        orgId={orgId}
+        panel={panel}
+        onClose={() => setPanel(null)}
+        nameOf={nameOf}
+        emailOf={(uid) => members?.members.find((m) => m.uid === uid)?.email ?? null}
+        toConfirm={unconfirmed}
+        upcoming={weekWorkouts.filter((w) => w.date >= todayIso && w.status === "planned")}
+        overview={rows}
+        pendingGoals={pendingGoals}
+      />
     </SideDrawers>
   );
 }

@@ -386,3 +386,16 @@ body {
 .mantine-Modal-content {
   overflow: hidden;
 }
+
+/* Ligne cliquable : réagit au survol et au clavier */
+.vl-row {
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+a:hover > .vl-row,
+a:focus-visible > .vl-row,
+button:hover > .vl-row,
+button:focus-visible > .vl-row {
+  background: rgba(24, 171, 248, 0.08);
+  border-color: #18abf8;
+  transform: translateX(3px);
+}
