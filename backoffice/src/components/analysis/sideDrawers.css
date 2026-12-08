@@ -36,14 +36,14 @@
 .vl-drawers-tabs {
   position: absolute;
   right: 100%;
-  top: 20%;
+  top: 6%;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 .vl-drawers-tab {
   writing-mode: vertical-rl;
-  padding: 14px 7px;
+  padding: 10px 7px;
   background: var(--vl-panel);
   color: var(--vl-text);
   border: 1px solid var(--vl-line);

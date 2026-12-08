@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Group, Paper, Stack, Text } from "@mantine/core";
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
@@ -23,6 +23,9 @@ export function ActivityStreamsChart({
 
   currentTimeRef.current = currentTimeMs;
   onSeekRef.current = onSeek;
+
+  // Le point survolé : son rang dans les mesures et sa position à l'écran.
+  const [hover, setHover] = useState<{ i: number; left: number; flip: boolean } | null>(null);
 
   const hasPower = useMemo(
     () => (streams.power || []).some((v) => v != null),
@@ -95,7 +98,7 @@ export function ActivityStreamsChart({
           spanGaps: true,
         },
         {
-          label: "FC (bpm)",
+          label: "Cardio (battements/min)",
           scale: "hr",
           stroke: "#ff6b6b",
           width: 1.5,
@@ -112,6 +115,14 @@ export function ActivityStreamsChart({
         },
       ],
       hooks: {
+        setCursor: [
+          (u) => {
+            const i = u.cursor.idx;
+            const left = u.cursor.left ?? -1;
+            if (i == null || left < 0) return setHover(null);
+            setHover({ i, left: u.over.offsetLeft + left, flip: left > u.over.clientWidth / 2 });
+          },
+        ],
         draw: [
           (u) => {
             if (currentTimeRef.current == null) return;
@@ -131,8 +142,6 @@ export function ActivityStreamsChart({
         ],
         ready: [
           (u) => {
-            if (!onSeekRef.current) return;
-            u.over.style.cursor = "pointer";
             u.over.addEventListener("click", (e) => {
               const rect = u.over.getBoundingClientRect();
               const sec = u.posToVal(e.clientX - rect.left, "x");
@@ -183,7 +192,7 @@ export function ActivityStreamsChart({
         {hasHr && (
           <Group gap={6}>
             <div style={{ width: 12, height: 3, backgroundColor: "#ff6b6b", borderRadius: 2 }} />
-            <Text size="xs" c="dimmed">FC (bpm)</Text>
+            <Text size="xs" c="dimmed">Cardio (battements/min)</Text>
           </Group>
         )}
         {hasSpeed && (
@@ -191,6 +200,9 @@ export function ActivityStreamsChart({
             <div style={{ width: 12, height: 3, backgroundColor: "#339af0", borderRadius: 2 }} />
             <Text size="xs" c="dimmed">Vitesse (km/h)</Text>
           </Group>
+        )}
+        {onSeek && (
+          <Text size="xs" c="dimmed" ml="auto">Cliquez sur la courbe pour voir ce moment en vidéo</Text>
         )}
       </Group>
 
@@ -200,7 +212,34 @@ export function ActivityStreamsChart({
         radius="md"
         style={{ backgroundColor: "#10141a", overflow: "hidden" }}
       >
-        <div ref={containerRef} style={{ width: "100%" }} />
+        <div style={{ position: "relative", cursor: onSeek ? "pointer" : "default" }}>
+          <div ref={containerRef} style={{ width: "100%" }} />
+          {hover && (
+            <Paper
+              withBorder
+              shadow="md"
+              px="xs"
+              py={4}
+              radius="sm"
+              style={{
+                position: "absolute",
+                top: 8,
+                left: hover.left,
+                transform: hover.flip ? "translateX(calc(-100% - 10px))" : "translateX(10px)",
+                pointerEvents: "none",
+                whiteSpace: "nowrap",
+                zIndex: 5,
+              }}
+            >
+              <Text size="xs" fw={700}>À {formatPts(streams.t[hover.i] * 1000)}</Text>
+              {streams.power?.[hover.i] != null && <Text size="xs" c="#a855f7">{Math.round(streams.power[hover.i]!)} W</Text>}
+              {streams.hr?.[hover.i] != null && <Text size="xs" c="#ff6b6b">{Math.round(streams.hr[hover.i]!)} battements/min</Text>}
+              {streams.speed?.[hover.i] != null && (
+                <Text size="xs" c="#339af0">{Number(streams.speed[hover.i]).toFixed(1).replace(".", ",")} km/h</Text>
+              )}
+            </Paper>
+          )}
+        </div>
       </Paper>
     </Stack>
   );

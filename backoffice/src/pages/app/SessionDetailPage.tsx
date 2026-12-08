@@ -22,7 +22,7 @@ import { useDisclosure } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity, ArrowLeft, ChevronDown, ChevronRight, RefreshCw, Video } from "lucide-react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../auth/AuthProvider";
 import { AlertsPanel } from "../../components/analysis/AlertsPanel";
 import { MarkersPanel } from "../../components/analysis/MarkersPanel";
@@ -64,7 +64,8 @@ export function SessionDetailPage() {
   const [currentTimeMs, setCurrentTimeMs] = useState(0);
   const [videoDurationMs, setVideoDurationMs] = useState(0);
   const [chartOpen, setChartOpen] = useState(true);
-  const [chosenUid, setChosenUid] = useState<string | null>(null);
+  const [searchParams] = useSearchParams();
+  const [chosenUid, setChosenUid] = useState<string | null>(searchParams.get("uid"));
 
   const [modalOpened, { open: openModal, close: closeModal }] =
     useDisclosure(false);
