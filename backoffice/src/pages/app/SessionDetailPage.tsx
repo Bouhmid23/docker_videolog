@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  ActionIcon,
   Alert,
   Badge,
   Button,
   Card,
-  CopyButton,
+  Checkbox,
   Grid,
   Group,
   Modal,
@@ -21,7 +20,7 @@ import {
 import { useDisclosure } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Activity, ArrowLeft, Check, Copy, RefreshCw, Video } from "lucide-react";
+import { Activity, ArrowLeft, ChevronDown, ChevronRight, RefreshCw, Video } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 import { useAuth } from "../../auth/AuthProvider";
 import { AlertsPanel } from "../../components/analysis/AlertsPanel";
@@ -29,26 +28,30 @@ import { MarkersPanel } from "../../components/analysis/MarkersPanel";
 import { StreamChart } from "../../components/analysis/StreamChart";
 import { ReplayAvatarPanel } from "../../components/analysis/ReplayAvatarPanel";
 import { SyncedGpsMap } from "../../components/analysis/SyncedGpsMap";
-import { SyncedVideoPlayer } from "../../components/analysis/SyncedVideoPlayer";
+import { SyncedVideoPlayer, TelemetryStats } from "../../components/analysis/SyncedVideoPlayer";
+import { SideDrawers, type SideDrawer } from "../../components/analysis/SideDrawers";
 import { extractGpsFromTelemetry } from "../../components/analysis/gpsUtils";
 import {
   findClosestTelemetry,
   formatPtsWithTenths,
 } from "../../components/analysis/timeUtils";
 import { ApiError, apiFetch } from "../../lib/api";
+import { parseUtc } from "../../lib/dates";
 import { usePostureReplay } from "../../lib/usePostureReplay";
 import type {
   CoachMarker,
+  GroupItem,
   SessionAlert,
   SessionDetail,
   SessionRecording,
   TelemetryPoint,
 } from "../../types";
 import { PageSkeleton } from "../../components/ui/Skeletons";
+import { confirmAction } from "../../components/ui/confirm";
 
 export function SessionDetailPage() {
   const { roomName = "" } = useParams<{ roomName: string }>();
-  const { activeMembership } = useAuth();
+  const { activeMembership, me } = useAuth();
   const orgId = activeMembership?.org_id ?? "";
   const role = activeMembership?.role ?? "athlete";
   const canManageMarkers =
@@ -59,9 +62,8 @@ export function SessionDetailPage() {
   const [selectedRecordingIndex, setSelectedRecordingIndex] = useState(0);
   const [currentTimeMs, setCurrentTimeMs] = useState(0);
   const [videoDurationMs, setVideoDurationMs] = useState(0);
-  const [selectedParticipant, setSelectedParticipant] = useState<string | null>(
-    null
-  );
+  const [chartOpen, setChartOpen] = useState(true);
+  const [chosenUid, setChosenUid] = useState<string | null>(null);
   const [generatedActivityId, setGeneratedActivityId] = useState<string | null>(
     null
   );
@@ -72,6 +74,7 @@ export function SessionDetailPage() {
   const [markerLabel, setMarkerLabel] = useState("");
   const [markerCategory, setMarkerCategory] = useState("technique");
   const [markerNote, setMarkerNote] = useState("");
+  const [markerForAll, setMarkerForAll] = useState(false);
 
   const {
     data: session,
@@ -84,33 +87,14 @@ export function SessionDetailPage() {
     enabled: Boolean(orgId && roomName),
   });
 
-  const { data: telemetry = [] } = useQuery<TelemetryPoint[]>({
-    queryKey: ["session-telemetry", orgId, roomName, selectedParticipant],
-    queryFn: () => {
-      const q = selectedParticipant
-        ? `?participant=${encodeURIComponent(selectedParticipant)}`
-        : "";
-      return apiFetch<TelemetryPoint[]>(
-        `/v1/orgs/${orgId}/sessions/${roomName}/telemetry${q}`
-      );
-    },
-    enabled: Boolean(orgId && roomName),
+  // Les athlètes n'ont pas à lister les groupes : la ligne du groupe est alors omise.
+  const { data: groupsData } = useQuery({
+    queryKey: ["groups", orgId],
+    queryFn: () => apiFetch<{ groups: GroupItem[] }>(`/v1/orgs/${orgId}/groups`),
+    enabled: Boolean(orgId && canManageMarkers && session?.group_id),
   });
 
-  const { data: alerts = [] } = useQuery<SessionAlert[]>({
-    queryKey: ["session-alerts", orgId, roomName, selectedParticipant],
-    queryFn: () => {
-      const q = selectedParticipant
-        ? `?participant=${encodeURIComponent(selectedParticipant)}`
-        : "";
-      return apiFetch<SessionAlert[]>(
-        `/v1/orgs/${orgId}/sessions/${roomName}/alerts${q}`
-      );
-    },
-    enabled: Boolean(orgId && roomName),
-  });
-
-  const { data: markers = [] } = useQuery<CoachMarker[]>({
+  const { data: allMarkers = [] } = useQuery<CoachMarker[]>({
     queryKey: ["session-markers", orgId, roomName],
     queryFn: () =>
       apiFetch<CoachMarker[]>(
@@ -125,6 +109,7 @@ export function SessionDetailPage() {
       label: string;
       category: string;
       note?: string | null;
+      participant_uid: string | null;
     }) =>
       apiFetch<CoachMarker>(`/v1/orgs/${orgId}/sessions/${roomName}/markers`, {
         method: "POST",
@@ -139,7 +124,7 @@ export function SessionDetailPage() {
       setMarkerNote("");
       notifications.show({
         color: "teal",
-        message: "Marqueur ajouté avec succès.",
+        message: "Repère ajouté.",
       });
     },
     onError: (err) => {
@@ -148,7 +133,7 @@ export function SessionDetailPage() {
         message:
           err instanceof ApiError
             ? err.detail
-            : "Erreur lors de la création du marqueur.",
+            : "Impossible d'ajouter le repère.",
       });
     },
   });
@@ -178,8 +163,8 @@ export function SessionDetailPage() {
         color: "teal",
         message:
           count > 0
-            ? `Session terminée et ${count} activité(s) générée(s) automatiquement.`
-            : "Session terminée. L'accès à la room est désormais fermé.",
+            ? `Session clôturée. ${count} activité(s) ajoutée(s) à l'historique.`
+            : "Session clôturée : plus personne ne peut la rejoindre.",
       });
     },
     onError: (err) => {
@@ -188,7 +173,7 @@ export function SessionDetailPage() {
         message:
           err instanceof ApiError
             ? err.detail
-            : "Impossible de terminer la session.",
+            : "Clôture impossible.",
       });
     },
   });
@@ -211,8 +196,8 @@ export function SessionDetailPage() {
         color: res.converted_count > 0 ? "teal" : "blue",
         message:
           res.converted_count > 0
-            ? `${res.converted_count} activité(s) synchronisée(s) vers l'historique & la forme (PMC).`
-            : "Aucune nouvelle télémétrie exploitable à convertir (ou activité déjà générée).",
+            ? `${res.converted_count} activité(s) ajoutée(s) à l'historique.`
+            : "Rien à ajouter : pas assez de mesures, ou l'activité existe déjà.",
       });
     },
     onError: (err) => {
@@ -221,7 +206,7 @@ export function SessionDetailPage() {
         message:
           err instanceof ApiError
             ? err.detail
-            : "Impossible de générer l'activité depuis cette session.",
+            : "Impossible de créer l'activité.",
       });
     },
   });
@@ -238,7 +223,7 @@ export function SessionDetailPage() {
       });
       notifications.show({
         color: "teal",
-        message: "Marqueur supprimé.",
+        message: "Repère supprimé.",
       });
     },
     onError: (err) => {
@@ -252,11 +237,60 @@ export function SessionDetailPage() {
     },
   });
 
-  const recordings: SessionRecording[] = useMemo(() => {
+  const allRecordings: SessionRecording[] = useMemo(() => {
     return session?.recordings?.filter((r) => Boolean(r.mp4_url)) ?? [];
   }, [session]);
 
+  // Un seul choix, « le sportif » : vidéo, courbe, carte, avatar et alertes le suivent.
+  const people = useMemo(
+    () =>
+      (session?.participants ?? []).filter(
+        (p) => !p.role || p.role === "athlete" || allRecordings.some((r) => r.participant_uid === p.uid),
+      ),
+    [session, allRecordings],
+  );
+  const defaultPerson =
+    people.find((p) => allRecordings.some((r) => r.participant_uid === p.uid)) ?? people[0];
+  const personUid = canManageMarkers ? (chosenUid ?? defaultPerson?.uid ?? null) : (me?.uid ?? null);
+
+  const recordings = useMemo(
+    () => allRecordings.filter((r) => !r.participant_uid || r.participant_uid === personUid),
+    [allRecordings, personUid],
+  );
+
+  const { data: telemetry = [], isLoading: telemetryLoading } = useQuery<TelemetryPoint[]>({
+    queryKey: ["session-telemetry", orgId, roomName, personUid],
+    queryFn: () => {
+      const q = personUid
+        ? `?participant=${encodeURIComponent(personUid)}`
+        : "";
+      return apiFetch<TelemetryPoint[]>(
+        `/v1/orgs/${orgId}/sessions/${roomName}/telemetry${q}`
+      );
+    },
+    enabled: Boolean(orgId && roomName && session),
+  });
+
+  const { data: alerts = [] } = useQuery<SessionAlert[]>({
+    queryKey: ["session-alerts", orgId, roomName, personUid],
+    queryFn: () => {
+      const q = personUid
+        ? `?participant=${encodeURIComponent(personUid)}`
+        : "";
+      return apiFetch<SessionAlert[]>(
+        `/v1/orgs/${orgId}/sessions/${roomName}/alerts${q}`
+      );
+    },
+    enabled: Boolean(orgId && roomName && session),
+  });
+
   const activeRecording = recordings[selectedRecordingIndex] ?? null;
+
+  // Les repères du sportif affiché, plus ceux de tout le groupe.
+  const markers = useMemo(
+    () => allMarkers.filter((m) => !m.participant_uid || m.participant_uid === personUid),
+    [allMarkers, personUid],
+  );
 
   const effectiveDurationMs = useMemo(() => {
     if (videoDurationMs > 0 && Number.isFinite(videoDurationMs)) {
@@ -315,6 +349,9 @@ export function SessionDetailPage() {
     setCurrentTimeMs(ptsMs);
   }, []);
 
+  const setMarkerAt = (ms: number) =>
+    setMarkerPtsMs(effectiveDurationMs > 0 ? Math.min(ms, effectiveDurationMs) : ms);
+
   const handleOpenAddMarker = useCallback(() => {
     const raw = Math.round(currentTimeMs);
     const clamped =
@@ -323,6 +360,7 @@ export function SessionDetailPage() {
     setMarkerLabel("");
     setMarkerCategory("technique");
     setMarkerNote("");
+    setMarkerForAll(false);
     openModal();
   }, [currentTimeMs, effectiveDurationMs, openModal]);
 
@@ -335,29 +373,6 @@ export function SessionDetailPage() {
     [alignedTelemetry]
   );
 
-  const participantOptions = useMemo(() => {
-    const list = (session?.participants ?? []).filter(
-      (p) => !p.role || p.role === "athlete"
-    );
-    return [
-      { value: "", label: "Tous les athlètes" },
-      ...list.map((p) => ({
-        value: p.identity || p.uid || "",
-        label:
-          p.display_name || p.email || p.identity || p.uid || "Athlète",
-      })),
-    ];
-  }, [session]);
-
-  // La vidéo choisie fixe la personne : télémétrie, alertes et pose suivent.
-  useEffect(() => {
-    const uid = activeRecording?.participant_uid;
-    if (!uid) return;
-    const match = participantOptions.find((o) => o.value && o.value.split(":")[0] === uid);
-    if (match) setSelectedParticipant(match.value);
-  }, [activeRecording?.participant_uid, participantOptions]);
-
-  const postureParticipant = selectedParticipant || participantOptions[1]?.value || null;
   const videoStartMs = useMemo(() => {
     const ms = activeRecording?.video_started_at
       ? new Date(activeRecording.video_started_at).getTime()
@@ -367,7 +382,7 @@ export function SessionDetailPage() {
   const posture = usePostureReplay({
     orgId,
     roomName,
-    participant: postureParticipant,
+    participant: personUid,
     videoStartMs,
     currentTimeMs,
   });
@@ -422,7 +437,45 @@ export function SessionDetailPage() {
     );
   }
 
+  const personName = people.find((p) => p.uid === personUid)?.display_name;
+  const whenIso = session.scheduled_at ?? session.created_at;
+  const when = whenIso ? parseUtc(whenIso) : null;
+  const groupName = groupsData?.groups.find((g) => g.id === session.group_id)?.name;
+  const invited = (session.participants ?? []).filter((p) => p.uid !== session.owner_uid);
+  const names = invited.map((p) => p.display_name || p.email || "Sans nom").join(", ");
+
+  // Un bloc sans donnée n'est pas affiché ; l'avatar a besoin d'une vidéo pour se caler.
+  const hasChart = alignedTelemetry.length > 0;
+  const hasMap = gpsTrack.length > 0;
+  const hasAvatar = videoStartMs != null;
+  const nothingRecorded =
+    !telemetryLoading && allRecordings.length === 0 && telemetry.length === 0 && markers.length === 0 && alerts.length === 0;
+
+  const drawers: SideDrawer[] = nothingRecorded
+    ? []
+    : [
+        {
+          id: "markers",
+          label: `Repères (${markers.length})`,
+          content: (
+            <MarkersPanel
+              markers={markers}
+              canManageMarkers={canManageMarkers}
+              onAddClick={handleOpenAddMarker}
+              onSeek={seekToMs}
+              onDelete={(id) => deleteMarkerMutation.mutate(id)}
+              deleting={deleteMarkerMutation.isPending}
+            />
+          ),
+        },
+        { id: "alerts", label: `Alertes (${alerts.length})`, content: <AlertsPanel alerts={alerts} onSeek={seekToMs} /> },
+        ...(hasMap
+          ? [{ id: "map", label: "Carte", content: <SyncedGpsMap track={gpsTrack} currentTimeMs={currentTimeMs} onSeek={seekToMs} /> }]
+          : []),
+      ];
+
   return (
+    <SideDrawers drawers={drawers}>
     <Stack gap="lg">
       <Stack gap="xs">
         <Group justify="space-between" align="center">
@@ -435,14 +488,23 @@ export function SessionDetailPage() {
             Retour aux sessions
           </Button>
 
-          {participantOptions.length > 2 && (
+          {canManageMarkers && people.length > 1 && !nothingRecorded && (
             <Select
               size="xs"
-              style={{ width: 220 }}
-              placeholder="Filtrer par participant"
-              value={selectedParticipant ?? ""}
-              onChange={(val) => setSelectedParticipant(val || null)}
-              data={participantOptions}
+              style={{ width: 260 }}
+              aria-label="Sportif affiché"
+              allowDeselect={false}
+              value={personUid}
+              onChange={(val) => {
+                setChosenUid(val);
+                handleSelectRecording(0);
+              }}
+              data={people.map((p) => ({
+                value: p.uid ?? "",
+                label: `${p.display_name || p.email || "Sans nom"}${
+                  allRecordings.some((r) => r.participant_uid === p.uid) ? "" : " (pas de vidéo)"
+                }`,
+              }))}
             />
           )}
         </Group>
@@ -450,36 +512,19 @@ export function SessionDetailPage() {
         <Group justify="space-between" align="flex-start" wrap="wrap">
           <div>
             <Title order={2}>{session.title || session.room_name}</Title>
-            <Group gap="xs" mt={4}>
-              <Text size="xs" ff="monospace" c="dimmed">
-                {session.room_name}
+            {when && (
+              <Text size="sm" c="dimmed" mt={4}>
+                {when.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}
+                {" à "}
+                {when.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}
+                {groupName && ` · ${groupName}`}
               </Text>
-              <CopyButton value={session.room_name}>
-                {({ copied, copy }) => (
-                  <ActionIcon aria-label="Copier l'identifiant"
-                    size="xs"
-                    variant="subtle"
-                    color={copied ? "teal" : "gray"}
-                    onClick={copy}
-                    title="Copier l'identifiant"
-                  >
-                    {copied ? <Check size={12} /> : <Copy size={12} />}
-                  </ActionIcon>
-                )}
-              </CopyButton>
-              {session.created_at && (
-                <Text size="xs" c="dimmed">
-                  ·{" "}
-                  {new Date(session.created_at).toLocaleDateString("fr-FR", {
-                    day: "numeric",
-                    month: "long",
-                    year: "numeric",
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
-                </Text>
-              )}
-            </Group>
+            )}
+            <Text size="sm">
+              {invited.length === 0
+                ? "Aucun participant"
+                : `${invited.length} participant${invited.length > 1 ? "s" : ""} : ${names}`}
+            </Text>
           </div>
 
           <Group gap="xs">
@@ -502,9 +547,17 @@ export function SessionDetailPage() {
                 color="red"
                 variant="light"
                 loading={finishSessionMutation.isPending}
-                onClick={() => finishSessionMutation.mutate()}
+                onClick={() =>
+                  confirmAction({
+                    title: "Clôturer la session",
+                    message:
+                      "La session est fermée pour tous : plus personne ne peut la rejoindre et elle est convertie en activités. Cette action est définitive.",
+                    confirmLabel: "Clôturer la session",
+                    onConfirm: () => finishSessionMutation.mutate(),
+                  })
+                }
               >
-                Terminer la session
+                Clôturer la session
               </Button>
             )}
             {canManageMarkers && telemetry.length > 0 && (
@@ -516,7 +569,7 @@ export function SessionDetailPage() {
                 loading={convertLiveMutation.isPending}
                 onClick={() => convertLiveMutation.mutate()}
               >
-                Générer l&apos;activité &amp; PMC
+                Créer l&apos;activité
               </Button>
             )}
             {generatedActivityId && (
@@ -537,90 +590,73 @@ export function SessionDetailPage() {
             ) : (
               <Badge color="green">Active</Badge>
             )}
-            <Badge variant="outline" color="blue">
-              {session.participants?.length ?? 0} participant(s)
-            </Badge>
           </Group>
         </Group>
       </Stack>
 
-      <Grid gutter="md">
-        <Grid.Col span={{ base: 12, lg: 8 }}>
-          <Stack gap="md">
-            <SyncedVideoPlayer
-              videoRef={videoRef}
-              recordings={recordings}
-              selectedRecordingIndex={selectedRecordingIndex}
-              onSelectRecording={handleSelectRecording}
-              onTimeUpdate={handleTimeUpdate}
-              onLoadedMetadata={handleLoadedMetadata}
-              closestTelemetry={closestTelemetry}
-              hasPower={hasPower}
-              currentTimeMs={currentTimeMs}
-              durationMs={effectiveDurationMs}
-              markers={markers}
-              onSeek={seekToMs}
-            />
+      {nothingRecorded ? (
+        <Alert color="gray">
+          Rien n&apos;a été enregistré pendant cette session : ni vidéo, ni mesures.
+        </Alert>
+      ) : (
+        <Stack gap="md">
+          {hasChart && (
+            <TelemetryStats closestTelemetry={closestTelemetry} hasPower={hasPower} currentTimeMs={currentTimeMs} />
+          )}
 
+          <Grid gutter="md">
+            <Grid.Col span={{ base: 12, lg: hasAvatar ? 8 : 12 }}>
+              <SyncedVideoPlayer
+                videoRef={videoRef}
+                recordings={recordings}
+                selectedRecordingIndex={selectedRecordingIndex}
+                onSelectRecording={handleSelectRecording}
+                onTimeUpdate={handleTimeUpdate}
+                onLoadedMetadata={handleLoadedMetadata}
+                currentTimeMs={currentTimeMs}
+                durationMs={effectiveDurationMs}
+                markers={markers}
+                onSeek={seekToMs}
+              />
+            </Grid.Col>
+            {hasAvatar && (
+              <Grid.Col span={{ base: 12, lg: 4 }}>
+                <ReplayAvatarPanel packets={posture.packets} videoRef={videoRef} note={postureNote} />
+              </Grid.Col>
+            )}
+          </Grid>
+
+          {hasChart && (
             <Card withBorder radius="md" p="md">
-              <Group justify="space-between" mb="xs">
-                <Group gap="xs">
-                  <Activity size={18} />
-                  <Text fw={600} size="sm">
-                    Télémétrie synchronisée ({telemetry.length} points)
-                  </Text>
-                </Group>
-              </Group>
-
-              {alignedTelemetry.length > 0 ? (
+              <Button
+                variant="subtle"
+                color="gray"
+                size="compact-sm"
+                style={{ alignSelf: "flex-start" }}
+                aria-expanded={chartOpen}
+                leftSection={chartOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                rightSection={<Activity size={16} />}
+                onClick={() => setChartOpen((o) => !o)}
+              >
+                Courbe vitesse et cardio
+              </Button>
+              {chartOpen && (
                 <StreamChart
                   telemetry={alignedTelemetry}
                   currentTimeMs={currentTimeMs}
                   durationMs={effectiveDurationMs}
                   onSeek={seekToMs}
                 />
-              ) : (
-                <Text
-                  size="sm"
-                  c="dimmed"
-                  py="lg"
-                  style={{ textAlign: "center" }}
-                >
-                  Aucune donnée de télémétrie enregistrée pour cette session.
-                </Text>
               )}
             </Card>
-          </Stack>
-        </Grid.Col>
-
-        <Grid.Col span={{ base: 12, lg: 4 }}>
-          <Stack gap="md">
-            <ReplayAvatarPanel packets={posture.packets} videoRef={videoRef} note={postureNote} />
-
-            <SyncedGpsMap
-              track={gpsTrack}
-              currentTimeMs={currentTimeMs}
-              onSeek={seekToMs}
-            />
-
-            <MarkersPanel
-              markers={markers}
-              canManageMarkers={canManageMarkers}
-              onAddClick={handleOpenAddMarker}
-              onSeek={seekToMs}
-              onDelete={(id) => deleteMarkerMutation.mutate(id)}
-              deleting={deleteMarkerMutation.isPending}
-            />
-
-            <AlertsPanel alerts={alerts} onSeek={seekToMs} />
-          </Stack>
-        </Grid.Col>
-      </Grid>
+          )}
+        </Stack>
+      )}
 
       <Modal
         opened={modalOpened}
         onClose={closeModal}
-        title="Ajouter un marqueur coach"
+        title={`Ajouter un repère${personName ? ` pour ${personName}` : ""}`}
       >
         <form
           onSubmit={(e) => {
@@ -635,6 +671,7 @@ export function SessionDetailPage() {
               label: markerLabel.trim(),
               category: markerCategory,
               note: markerNote.trim() || null,
+              participant_uid: markerForAll ? null : personUid,
             });
           }}
         >
@@ -660,24 +697,27 @@ export function SessionDetailPage() {
                 />
               </Stack>
             )}
-            <NumberInput
-              label="Position vidéo (ms)"
-              description={`Équivaut à ${formatPtsWithTenths(markerPtsMs)}`}
-              value={markerPtsMs}
-              onChange={(val) => {
-                const n = Math.max(0, Number(val ?? 0));
-                setMarkerPtsMs(
-                  effectiveDurationMs > 0
-                    ? Math.min(n, effectiveDurationMs)
-                    : n
-                );
-              }}
-              min={0}
-              max={effectiveDurationMs > 0 ? effectiveDurationMs : undefined}
-              required
-            />
+            <Group grow>
+              <NumberInput
+                label="Minutes"
+                value={Math.floor(markerPtsMs / 60000)}
+                onChange={(val) => setMarkerAt(Math.max(0, Number(val) || 0) * 60000 + (markerPtsMs % 60000))}
+                min={0}
+                allowDecimal={false}
+              />
+              <NumberInput
+                label="Secondes"
+                value={Math.floor((markerPtsMs % 60000) / 1000)}
+                onChange={(val) =>
+                  setMarkerAt(Math.floor(markerPtsMs / 60000) * 60000 + Math.max(0, Number(val) || 0) * 1000)
+                }
+                min={0}
+                max={59}
+                allowDecimal={false}
+              />
+            </Group>
             <TextInput
-              label="Libellé"
+              label="Titre"
               placeholder="Ex : Sprint virage, Décrochage, Relance..."
               value={markerLabel}
               onChange={(e) => setMarkerLabel(e.currentTarget.value)}
@@ -696,12 +736,19 @@ export function SessionDetailPage() {
               required
             />
             <Textarea
-              label="Note d'analyse (optionnelle)"
+              label="Commentaire (facultatif)"
               placeholder="Commentaires pour l'athlète..."
               value={markerNote}
               onChange={(e) => setMarkerNote(e.currentTarget.value)}
               rows={3}
             />
+            {personName && (
+              <Checkbox
+                label="Pour tout le groupe"
+                checked={markerForAll}
+                onChange={(e) => setMarkerForAll(e.currentTarget.checked)}
+              />
+            )}
             <Group justify="flex-end" mt="md">
               <Button variant="default" onClick={closeModal}>
                 Annuler
@@ -711,12 +758,13 @@ export function SessionDetailPage() {
                 loading={createMarkerMutation.isPending}
                 disabled={!markerLabel.trim()}
               >
-                Créer le marqueur
+                Ajouter le repère
               </Button>
             </Group>
           </Stack>
         </form>
       </Modal>
     </Stack>
+    </SideDrawers>
   );
 }

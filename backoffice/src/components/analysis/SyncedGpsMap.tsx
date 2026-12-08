@@ -168,7 +168,7 @@ export function SyncedGpsMap({
         <Group gap="xs">
           <MapPin size={18} color="#22d3ee" />
           <Text fw={600} size="sm">
-            Carte GPS synchronisée ({pinpoints.length} pinpoints)
+            Parcours
           </Text>
         </Group>
 
@@ -177,7 +177,7 @@ export function SyncedGpsMap({
             label={
               followMarker
                 ? "Auto-suivi actif (cliquer pour figer)"
-                : "Activer l'auto-suivi du marqueur"
+                : "Suivre la position sur la carte"
             }
           >
             <ActionIcon
@@ -191,7 +191,7 @@ export function SyncedGpsMap({
                   return next;
                 });
               }}
-              aria-label="Basculer l'auto-suivi GPS"
+              aria-label="Suivre la position"
             >
               <Navigation size={14} />
             </ActionIcon>
@@ -249,7 +249,7 @@ export function SyncedGpsMap({
             )}
           </Group>
           <Text size="xs" c="dimmed">
-            Clic sur un pinpoint pour naviguer
+            Cliquez sur un point pour aller à ce moment
           </Text>
         </Group>
       )}

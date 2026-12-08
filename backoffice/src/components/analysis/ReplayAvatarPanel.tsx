@@ -69,7 +69,7 @@ export function ReplayAvatarPanel({ packets, videoRef, note }: ReplayAvatarPanel
   }, [videoRef]);
 
   return (
-    <Card withBorder radius="md" p="md">
+    <Card withBorder radius="md" p="md" h="100%">
       <Text fw={600} size="sm" mb="xs">
         Avatar
       </Text>
@@ -77,7 +77,7 @@ export function ReplayAvatarPanel({ packets, videoRef, note }: ReplayAvatarPanel
         ref={frameRef}
         src={src}
         title="Avatar de la session"
-        style={{ display: "block", width: "100%", height: 360, border: 0, borderRadius: 8, background: "#000" }}
+        style={{ display: "block", width: "100%", flex: 1, minHeight: 320, border: 0, borderRadius: 8, background: "#000" }}
       />
       {note ? (
         <div style={{ marginTop: 8 }}>{note}</div>

@@ -2,6 +2,7 @@ import { ActionIcon, Badge, Button, Card, Divider, Group, Paper, Stack, Text, To
 import { Bookmark, Play, Plus, Trash2 } from "lucide-react";
 import type { CoachMarker } from "../../types";
 import { formatPts } from "./timeUtils";
+import { confirmAction } from "../ui/confirm";
 
 export interface MarkersPanelProps {
   markers: CoachMarker[];
@@ -11,6 +12,13 @@ export interface MarkersPanelProps {
   onDelete: (markerId: string) => void;
   deleting: boolean;
 }
+
+const CATEGORY_NAMES: Record<string, string> = {
+  technique: "Technique",
+  sprint: "Sprint",
+  incident: "Incident",
+  general: "Général",
+};
 
 const CATEGORY_COLORS: Record<string, string> = {
   technique: "blue",
@@ -33,7 +41,7 @@ export function MarkersPanel({
         <Group gap="xs">
           <Bookmark size={18} />
           <Text fw={600} size="sm">
-            Marqueurs coach ({markers.length})
+            Repères du coach ({markers.length})
           </Text>
         </Group>
         {canManageMarkers && (
@@ -73,7 +81,7 @@ export function MarkersPanel({
                   <Stack gap={2} style={{ flex: 1 }}>
                     <Group gap="xs" wrap="nowrap">
                       <Badge size="xs" color={badgeColor}>
-                        {m.category || "technique"}
+                        {CATEGORY_NAMES[m.category?.toLowerCase()] ?? m.category ?? "Technique"}
                       </Badge>
                       <Badge
                         size="xs"
@@ -92,6 +100,11 @@ export function MarkersPanel({
                         {m.note}
                       </Text>
                     )}
+                    {!m.participant_uid && (
+                      <Text size="xs" c="dimmed">
+                        Pour tout le groupe
+                      </Text>
+                    )}
                     {m.author_name && (
                       <Text size="xs" c="dimmed" mt={2}>
                         Par {m.author_name}
@@ -100,14 +113,19 @@ export function MarkersPanel({
                   </Stack>
 
                   {canManageMarkers && markerId && (
-                    <Tooltip label="Supprimer le marqueur">
-                      <ActionIcon aria-label="Supprimer le marqueur"
+                    <Tooltip label="Supprimer le repère">
+                      <ActionIcon aria-label="Supprimer le repère"
                         size="sm"
                         color="red"
                         variant="subtle"
                         onClick={(e) => {
                           e.stopPropagation();
-                          onDelete(markerId);
+                          confirmAction({
+                            title: "Supprimer le repère",
+                            message: `Le repère « ${m.label} » sera supprimé.`,
+                            confirmLabel: "Supprimer",
+                            onConfirm: () => onDelete(markerId),
+                          });
                         }}
                         loading={deleting}
                       >
@@ -122,7 +140,7 @@ export function MarkersPanel({
         </Stack>
       ) : (
         <Text size="xs" c="dimmed" py="sm">
-          Aucun marqueur coach pour le moment.
+          Aucun repère pour le moment.
         </Text>
       )}
     </Card>

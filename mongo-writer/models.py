@@ -344,6 +344,7 @@ class MarkerIn(BaseModel):
     label: str = Field(min_length=1, max_length=120, description="Libelle du marqueur")
     note: str | None = Field(default=None, max_length=1000)
     category: str = Field(default="general", max_length=50)
+    participant_uid: str | None = None  # sportif concerné ; vide = tout le groupe
 
     @field_validator("label")
     @classmethod

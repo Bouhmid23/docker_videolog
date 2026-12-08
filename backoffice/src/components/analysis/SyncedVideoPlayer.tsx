@@ -18,8 +18,6 @@ export interface SyncedVideoPlayerProps {
   onSelectRecording: (index: number) => void;
   onTimeUpdate: () => void;
   onLoadedMetadata: () => void;
-  closestTelemetry: TelemetryPoint | null;
-  hasPower?: boolean;
   currentTimeMs: number;
   durationMs?: number;
   markers?: CoachMarker[];
@@ -33,8 +31,6 @@ export function SyncedVideoPlayer({
   onSelectRecording,
   onTimeUpdate,
   onLoadedMetadata,
-  closestTelemetry,
-  hasPower = false,
   currentTimeMs,
   durationMs = 0,
   markers = [],
@@ -48,10 +44,10 @@ export function SyncedVideoPlayer({
         {recordings.length > 0 && activeRecording ? (
           <div>
             {recordings.length > 1 && (
-              <Paper p="xs" withBorder style={{ borderBottom: "1px solid #21262d" }}>
+              <div style={{ padding: "var(--mantine-spacing-xs)", borderBottom: "1px solid var(--vl-line)" }}>
                 <Group justify="space-between">
                   <Text size="xs" fw={500}>
-                    Vidéos par personne ({recordings.length})
+                    {recordings.length} vidéos
                   </Text>
                   <Select
                     size="xs"
@@ -59,13 +55,11 @@ export function SyncedVideoPlayer({
                     onChange={(val) => onSelectRecording(Number(val ?? 0))}
                     data={recordings.map((r, i) => ({
                       value: String(i),
-                      label: `${r.participant_name || `Enregistrement ${i + 1}`}${
-                        r.duration_s ? ` (${Math.round(r.duration_s)}s)` : ""
-                      }`,
+                      label: `Vidéo ${i + 1}${r.duration_s ? ` (${formatPts(r.duration_s * 1000)})` : ""}`,
                     }))}
                   />
                 </Group>
-              </Paper>
+              </div>
             )}
             <video
               ref={videoRef}
@@ -91,7 +85,7 @@ export function SyncedVideoPlayer({
               >
                 <div
                   role="slider"
-                  aria-label="Timeline des marqueurs"
+                  aria-label="Repères sur la vidéo"
                   aria-valuemin={0}
                   aria-valuemax={durationMs}
                   aria-valuenow={Math.round(currentTimeMs)}
@@ -168,7 +162,7 @@ export function SyncedVideoPlayer({
                               padding: 0,
                               zIndex: 2,
                             }}
-                            aria-label={`Marqueur ${m.label} à ${formatPts(m.pts_ms)}`}
+                            aria-label={`Repère ${m.label} à ${formatPts(m.pts_ms)}`}
                           />
                         </Tooltip>
                       );
@@ -179,7 +173,7 @@ export function SyncedVideoPlayer({
                     00:00
                   </Text>
                   <Text size="xs" c="dimmed">
-                    {markers.length} marqueur{markers.length > 1 ? "s" : ""} sur la timeline
+                    {markers.length} repère{markers.length > 1 ? "s" : ""} sur la vidéo
                   </Text>
                   <Text size="xs" c="dimmed" ff="monospace">
                     {formatPts(durationMs)}
@@ -195,98 +189,107 @@ export function SyncedVideoPlayer({
             color="blue"
             m="md"
           >
-            Aucun enregistrement MP4 n&apos;est disponible pour cette session. Les
-            enregistrements apparaîtront une fois le traitement egress finalisé.
+            Pas de vidéo pour ce sportif. Une vidéo apparaît quelques minutes après la fin de son enregistrement.
           </Alert>
         )}
       </Card>
 
-      <SimpleGrid cols={{ base: 1, sm: hasPower ? 5 : 4 }} spacing="xs">
-        <Paper withBorder radius="md" p="sm" style={{ textAlign: "center" }}>
-          <Group justify="center" gap={4} mb={4}>
-            <Gauge size={16} color="#339af0" />
-            <Text size="xs" c="dimmed" fw={600}>
-              VITESSE
-            </Text>
-          </Group>
-          <Text size="xl" fw={700} c="#339af0">
-            {closestTelemetry?.speed != null
-              ? `${Number(closestTelemetry.speed).toFixed(1)}`
-              : "--"}
-          </Text>
-          <Text size="xs" c="dimmed">
-            km/h
-          </Text>
-        </Paper>
-
-        {hasPower && (
-          <Paper withBorder radius="md" p="sm" style={{ textAlign: "center" }}>
-            <Group justify="center" gap={4} mb={4}>
-              <Zap size={16} color="#a855f7" />
-              <Text size="xs" c="dimmed" fw={600}>
-                PUISSANCE
-              </Text>
-            </Group>
-            <Text size="xl" fw={700} c="#a855f7">
-              {closestTelemetry?.power_w != null
-                ? `${Math.round(Number(closestTelemetry.power_w))}`
-                : "--"}
-            </Text>
-            <Text size="xs" c="dimmed">
-              W
-            </Text>
-          </Paper>
-        )}
-
-        <Paper withBorder radius="md" p="sm" style={{ textAlign: "center" }}>
-          <Group justify="center" gap={4} mb={4}>
-            <Heart size={16} color="#ff6b6b" />
-            <Text size="xs" c="dimmed" fw={600}>
-              CARDIO
-            </Text>
-          </Group>
-          <Text size="xl" fw={700} c="#ff6b6b">
-            {closestTelemetry?.heart_rate != null
-              ? `${Math.round(Number(closestTelemetry.heart_rate))}`
-              : "--"}
-          </Text>
-          <Text size="xs" c="dimmed">
-            bpm
-          </Text>
-        </Paper>
-
-        <Paper withBorder radius="md" p="sm" style={{ textAlign: "center" }}>
-          <Group justify="center" gap={4} mb={4}>
-            <Activity size={16} color="#51cf66" />
-            <Text size="xs" c="dimmed" fw={600}>
-              CADENCE
-            </Text>
-          </Group>
-          <Text size="xl" fw={700} c="#51cf66">
-            {closestTelemetry?.cadence != null
-              ? `${Math.round(Number(closestTelemetry.cadence))}`
-              : "--"}
-          </Text>
-          <Text size="xs" c="dimmed">
-            rpm
-          </Text>
-        </Paper>
-
-        <Paper withBorder radius="md" p="sm" style={{ textAlign: "center" }}>
-          <Group justify="center" gap={4} mb={4}>
-            <Clock size={16} color="#ffd43b" />
-            <Text size="xs" c="dimmed" fw={600}>
-              TEMPS
-            </Text>
-          </Group>
-          <Text size="xl" fw={700} c="#ffd43b" ff="monospace">
-            {formatPtsWithTenths(currentTimeMs)}
-          </Text>
-          <Text size="xs" c="dimmed">
-            pts
-          </Text>
-        </Paper>
-      </SimpleGrid>
     </Stack>
+  );
+}
+
+/** Les chiffres à l'instant lu, au-dessus de la vidéo. */
+export function TelemetryStats({
+  closestTelemetry,
+  hasPower,
+  currentTimeMs,
+}: { closestTelemetry: TelemetryPoint | null; hasPower?: boolean; currentTimeMs: number }) {
+  return (
+    <SimpleGrid cols={{ base: 2, sm: hasPower ? 5 : 4 }} spacing="xs">
+      <Paper withBorder radius="md" p="sm" style={{ textAlign: "center" }}>
+        <Group justify="center" gap={4} mb={4}>
+          <Gauge size={16} color="#339af0" />
+          <Text size="xs" c="dimmed" fw={600}>
+            VITESSE
+          </Text>
+        </Group>
+        <Text size="xl" fw={700} c="#339af0">
+          {closestTelemetry?.speed != null
+            ? `${Number(closestTelemetry.speed).toFixed(1)}`
+            : "--"}
+        </Text>
+        <Text size="xs" c="dimmed">
+          km/h
+        </Text>
+      </Paper>
+
+      {hasPower && (
+        <Paper withBorder radius="md" p="sm" style={{ textAlign: "center" }}>
+          <Group justify="center" gap={4} mb={4}>
+            <Zap size={16} color="#a855f7" />
+            <Text size="xs" c="dimmed" fw={600}>
+              PUISSANCE
+            </Text>
+          </Group>
+          <Text size="xl" fw={700} c="#a855f7">
+            {closestTelemetry?.power_w != null
+              ? `${Math.round(Number(closestTelemetry.power_w))}`
+              : "--"}
+          </Text>
+          <Text size="xs" c="dimmed">
+            W
+          </Text>
+        </Paper>
+      )}
+
+      <Paper withBorder radius="md" p="sm" style={{ textAlign: "center" }}>
+        <Group justify="center" gap={4} mb={4}>
+          <Heart size={16} color="#ff6b6b" />
+          <Text size="xs" c="dimmed" fw={600}>
+            CARDIO
+          </Text>
+        </Group>
+        <Text size="xl" fw={700} c="#ff6b6b">
+          {closestTelemetry?.heart_rate != null
+            ? `${Math.round(Number(closestTelemetry.heart_rate))}`
+            : "--"}
+        </Text>
+        <Text size="xs" c="dimmed">
+          bpm
+        </Text>
+      </Paper>
+
+      <Paper withBorder radius="md" p="sm" style={{ textAlign: "center" }}>
+        <Group justify="center" gap={4} mb={4}>
+          <Activity size={16} color="#51cf66" />
+          <Text size="xs" c="dimmed" fw={600}>
+            CADENCE
+          </Text>
+        </Group>
+        <Text size="xl" fw={700} c="#51cf66">
+          {closestTelemetry?.cadence != null
+            ? `${Math.round(Number(closestTelemetry.cadence))}`
+            : "--"}
+        </Text>
+        <Text size="xs" c="dimmed">
+          rpm
+        </Text>
+      </Paper>
+
+      <Paper withBorder radius="md" p="sm" style={{ textAlign: "center" }}>
+        <Group justify="center" gap={4} mb={4}>
+          <Clock size={16} color="#ffd43b" />
+          <Text size="xs" c="dimmed" fw={600}>
+            TEMPS
+          </Text>
+        </Group>
+        <Text size="xl" fw={700} c="#ffd43b" ff="monospace">
+          {formatPtsWithTenths(currentTimeMs)}
+        </Text>
+        <Text size="xs" c="dimmed">
+          min : s
+        </Text>
+      </Paper>
+    </SimpleGrid>
   );
 }

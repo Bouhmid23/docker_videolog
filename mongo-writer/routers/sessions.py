@@ -638,9 +638,11 @@ async def list_session_markers(
 ):
     await _get_authorized_session(org_id, room_name, ctx)
 
-    docs = await markers_col.find(
-        {"org_id": org_id, "room_name": room_name}
-    ).sort("pts_ms", 1).to_list(length=1000)
+    query: dict[str, Any] = {"org_id": org_id, "room_name": room_name}
+    if ctx.role == "athlete":
+        # Ses repères et les repères communs (sans sportif), jamais ceux des autres.
+        query["participant_uid"] = {"$in": [None, ctx.account.uid]}
+    docs = await markers_col.find(query).sort("pts_ms", 1).to_list(length=1000)
 
     out = []
     for d in docs:
@@ -653,6 +655,7 @@ async def list_session_markers(
             "label": d.get("label", ""),
             "note": d.get("note"),
             "category": d.get("category", "general"),
+            "participant_uid": d.get("participant_uid"),
             "created_by": d.get("created_by", ""),
             "author_name": d.get("author_name", ""),
             "created_at": _serialize_dt(d.get("created_at")),
@@ -672,7 +675,9 @@ async def create_session_marker(
             status_code=403,
             detail="Accès refusé : la création de marqueurs est réservée aux coachs et administrateurs.",
         )
-    await _get_authorized_session(org_id, room_name, ctx)
+    session = await _get_authorized_session(org_id, room_name, ctx)
+    if body.participant_uid and body.participant_uid not in (session.get("participant_uids") or []):
+        raise HTTPException(status_code=422, detail="Ce sportif ne participe pas à la session.")
 
     now = datetime.now(UTC)
     author_name = "Coach"
@@ -696,6 +701,7 @@ async def create_session_marker(
         "label": body.label,
         "note": body.note,
         "category": body.category,
+        "participant_uid": body.participant_uid,
         "created_by": ctx.account.uid,
         "author_name": author_name,
         "created_at": now,

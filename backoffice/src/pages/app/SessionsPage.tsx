@@ -3,30 +3,44 @@ import {
   ActionIcon,
   Badge,
   Button,
-  CopyButton,
   Group,
   Menu,
   Modal,
   Paper,
+  SegmentedControl,
   Select,
+  SimpleGrid,
   Stack,
   Text,
   TextInput,
   Title,
+  Tooltip,
 } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, MoreHorizontal, Play, Plus, UserPlus, Video, XCircle } from "lucide-react";
+import { MoreHorizontal, Play, Plus, UserPlus, Video, XCircle } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../auth/AuthProvider";
 import { ApiError, apiFetch } from "../../lib/api";
+import { parseUtc } from "../../lib/dates";
 import type { GroupItem, OrgMember, SessionItem } from "../../types";
 import { MultiSelect } from "../../components/ui/MultiSelect";
 import { DataTable } from "../../components/ui/DataTable";
 import { ListSkeleton } from "../../components/ui/Skeletons";
 import { confirmAction } from "../../components/ui/confirm";
 import type { ColumnDef } from "@tanstack/react-table";
+
+const pad = (n: number) => String(n).padStart(2, "0");
+const dayKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const hourOf = (d: Date) => d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+const longDay = (d: Date) => d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
+
+/** Moment d'une session : l'heure prévue, sinon celle de sa création. */
+const whenOf = (s: SessionItem) => {
+  const iso = s.scheduled_at ?? s.created_at;
+  return iso ? parseUtc(iso) : new Date(0);
+};
 
 export function SessionsPage() {
   const navigate = useNavigate();
@@ -44,6 +58,18 @@ export function SessionsPage() {
   const [participantUids, setParticipantUids] = useState<string[]>([]);
   const [editSession, setEditSession] = useState<SessionItem | null>(null);
   const [editUids, setEditUids] = useState<string[]>([]);
+  const [mode, setMode] = useState<"group" | "people">("group");
+  const [day, setDay] = useState("");
+  const [time, setTime] = useState("");
+  const [filterGroup, setFilterGroup] = useState<string | null>(null);
+  const [filterAthlete, setFilterAthlete] = useState<string | null>(null);
+
+  const openCreate = () => {
+    const now = new Date();
+    setDay(dayKey(now));
+    setTime(`${pad(now.getHours())}:${pad(now.getMinutes())}`);
+    open();
+  };
 
   const { data: sessionsData } = useQuery({
     queryKey: ["sessions", orgId],
@@ -64,14 +90,21 @@ export function SessionsPage() {
     enabled: Boolean(orgId && canCreate),
   });
 
+  // Un coach sans club n'a pas de groupes : il choisit les personnes.
+  const byGroup = orgType === "club" && mode === "group";
+  const groupSize = membersData?.members.filter((m) => m.uid !== myUid && groupId && m.group_ids.includes(groupId)).length ?? 0;
+  const nothingChosen = byGroup ? !groupId || groupSize === 0 : participantUids.length === 0;
+
   const createMutation = useMutation({
     mutationFn: () =>
       apiFetch(`/v1/orgs/${orgId}/sessions`, {
         method: "POST",
         body: JSON.stringify({
           title: title.trim(),
-          group_id: groupId,
-          participant_uids: participantUids,
+          // Soit un groupe (le serveur inscrit ses membres), soit des personnes.
+          group_id: byGroup ? groupId : null,
+          participant_uids: byGroup ? [] : participantUids,
+          scheduled_at: new Date(`${day}T${time}:00`).toISOString(),
         }),
       }),
     onSuccess: () => {
@@ -144,8 +177,130 @@ export function SessionsPage() {
           : m.email ?? m.uid,
     })) ?? [];
 
-  type SessionRow = NonNullable<typeof sessionsData>["sessions"][number];
-  const columns: ColumnDef<SessionRow, unknown>[] = [
+  const athletes = membersData?.members.filter((m) => m.role === "athlete") ?? [];
+  const athleteOptions = memberOptions.filter((o) => athletes.some((a) => a.uid === o.value));
+  const groups = groupsData?.groups ?? [];
+
+  const countOf = (s: SessionItem) => (s.participant_uids ?? []).filter((u) => u !== s.owner_uid).length;
+  const countLabel = (s: SessionItem) => `${countOf(s)} participant${countOf(s) > 1 ? "s" : ""}`;
+  /** Ligne des cartes : pour qui, puis le nombre (sauf s'il est déjà dit). */
+  const audience = (s: SessionItem) => {
+    if (!canCreate) return countLabel(s);
+    const who = forWhom(s);
+    // Un seul inscrit sans groupe : son nom suffit.
+    return s.group_id ? `${who} · ${countLabel(s)}` : who;
+  };
+
+  const forWhom = (s: SessionItem) => {
+    const group = groups.find((g) => g.id === s.group_id);
+    if (group) return group.name;
+    const uids = (s.participant_uids ?? []).filter((u) => u !== s.owner_uid);
+    if (uids.length === 0) return "Aucun sportif";
+    if (uids.length === 1) return memberOptions.find((o) => o.value === uids[0])?.label ?? "1 participant";
+    return athletes.length && uids.every((u) => athletes.some((a) => a.uid === u))
+      ? `${uids.length} sportifs`
+      : `${uids.length} participants`;
+  };
+
+  const all = sessionsData?.sessions ?? [];
+  const shown = all.filter(
+    (s) =>
+      (!filterGroup || s.group_id === filterGroup) &&
+      (!filterAthlete || (s.participant_uids ?? []).includes(filterAthlete)),
+  );
+  const today = dayKey(new Date());
+  const isToday = (s: SessionItem) => dayKey(whenOf(s)) === today || (!s.finished && s.count > 0);
+  const byTime = (a: SessionItem, b: SessionItem) => whenOf(a).getTime() - whenOf(b).getTime();
+  const todays = shown.filter(isToday).sort(byTime);
+  const upcoming = shown.filter((s) => !isToday(s) && dayKey(whenOf(s)) > today).sort(byTime);
+  const past = shown.filter((s) => !isToday(s) && dayKey(whenOf(s)) < today);
+
+  const canJoin = (s: SessionItem) => !s.finished && s.joinable !== false;
+
+  const statusBadge = (s: SessionItem) =>
+    s.finished ? (
+      <Badge color="gray">Terminée</Badge>
+    ) : s.joinable === false ? (
+      <Tooltip label="L'heure prévue est passée et personne n'est connecté.">
+        <Badge color="orange">Expirée</Badge>
+      </Tooltip>
+    ) : s.recording ? (
+      <Badge color="red">Enregistrement</Badge>
+    ) : null;
+
+  const joinButton = (s: SessionItem, size: "xs" | "md") => (
+    <Button
+      size={size}
+      color="cyan"
+      leftSection={<Video size={size === "xs" ? 14 : 18} />}
+      component="a"
+      href={`/app/live/${encodeURIComponent(s.room_name)}`}
+      target="_blank"
+      rel="noreferrer"
+    >
+      Rejoindre
+    </Button>
+  );
+
+  const actionsMenu = (s: SessionItem) => (
+    <Menu position="bottom-start" shadow="md">
+      <Menu.Target>
+        <ActionIcon variant="default" aria-label="Autres actions">
+          <MoreHorizontal size={16} />
+        </ActionIcon>
+      </Menu.Target>
+      <Menu.Dropdown>
+        <Menu.Item leftSection={<Play size={14} />} onClick={() => navigate(`/app/sessions/${s.room_name}`)}>
+          Consulter
+        </Menu.Item>
+        {canManage(s) && (
+          <Menu.Item
+            leftSection={<UserPlus size={14} />}
+            onClick={() => {
+              setEditSession(s);
+              setEditUids(s.participant_uids.filter((u) => u !== s.owner_uid));
+            }}
+          >
+            Participants
+          </Menu.Item>
+        )}
+        {canManage(s) && (
+          <>
+            <Menu.Divider />
+            <Menu.Item
+              color="red"
+              leftSection={<XCircle size={14} />}
+              onClick={() =>
+                confirmAction({
+                  title: "Clôturer la session",
+                  message:
+                    "La session est fermée pour tous : plus personne ne peut la rejoindre et elle est convertie en activités. Cette action est définitive.",
+                  confirmLabel: "Clôturer la session",
+                  onConfirm: () => finishMutation.mutate(s.room_name),
+                })
+              }
+            >
+              Clôturer
+            </Menu.Item>
+          </>
+        )}
+      </Menu.Dropdown>
+    </Menu>
+  );
+
+  const columns: ColumnDef<SessionItem, unknown>[] = [
+    {
+      id: "date",
+      header: "Date",
+      accessorFn: (s) => whenOf(s).toISOString(),
+      cell: ({ row }) => (
+        <Text size="sm">
+          {whenOf(row.original).toLocaleDateString("fr-FR", { day: "numeric", month: "short", year: "numeric" })}
+          {" · "}
+          {hourOf(whenOf(row.original))}
+        </Text>
+      ),
+    },
     {
       id: "title",
       header: "Titre",
@@ -156,125 +311,25 @@ export function SessionsPage() {
         </Text>
       ),
     },
-    {
-      id: "room",
-      header: "Identifiant room (mobile)",
-      accessorFn: (s) => s.room_name,
-      cell: ({ row }) => (
-        <Group gap="xs">
-          <Text size="xs" ff="monospace">
-            {row.original.room_name}
-          </Text>
-          <CopyButton value={row.original.room_name}>
-            {({ copied, copy }) => (
-              <ActionIcon
-                aria-label="Copier le nom de la room"
-                size="sm"
-                variant="subtle"
-                color={copied ? "teal" : "gray"}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  copy();
-                }}
-              >
-                {copied ? <Check size={14} /> : <Copy size={14} />}
-              </ActionIcon>
-            )}
-          </CopyButton>
-        </Group>
-      ),
-    },
-    {
-      id: "participants",
-      header: "Participants",
-      accessorFn: (s) => (s.participant_uids ?? []).filter((u) => u !== s.owner_uid).length,
-    },
+    ...(canCreate ? [{ id: "for", header: "Pour qui", accessorFn: forWhom } as ColumnDef<SessionItem, unknown>] : []),
+    { id: "participants", header: "Participants", accessorFn: countOf },
     {
       id: "status",
       header: "Statut",
-      accessorFn: (s) => (s.finished ? "Terminée" : s.joinable === false ? "Expirée" : s.recording ? "Enregistrement" : "Active"),
-      cell: ({ row }) => {
-        const s = row.original;
-        return s.finished ? (
-          <Badge color="gray">Terminée</Badge>
-        ) : s.joinable === false ? (
-          <Badge color="orange">Expirée</Badge>
-        ) : s.recording ? (
-          <Badge color="red">Enregistrement</Badge>
-        ) : (
-          <Badge color="green">Active</Badge>
-        );
-      },
+      accessorFn: (s) => (s.finished ? "Terminée" : s.joinable === false ? "Expirée" : "Active"),
+      cell: ({ row }) => statusBadge(row.original) ?? <Badge color="green">Active</Badge>,
     },
     {
       id: "actions",
       header: "Actions",
       enableSorting: false,
       enableHiding: false,
-      cell: ({ row }) => {
-        const s = row.original;
-        return (
-          <Group gap="xs" wrap="nowrap" onClick={(e) => e.stopPropagation()}>
-            {!s.finished && s.joinable !== false && (
-              <Button
-                size="xs"
-                variant="filled"
-                color="cyan"
-                leftSection={<Video size={14} />}
-                component="a"
-                href={`/app/live/${encodeURIComponent(s.room_name)}`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Rejoindre
-              </Button>
-            )}
-            <Menu position="bottom-start" shadow="md">
-              <Menu.Target>
-                <ActionIcon variant="default" aria-label="Autres actions">
-                  <MoreHorizontal size={16} />
-                </ActionIcon>
-              </Menu.Target>
-              <Menu.Dropdown>
-                <Menu.Item leftSection={<Play size={14} />} onClick={() => navigate(`/app/sessions/${s.room_name}`)}>
-                  Consulter
-                </Menu.Item>
-                {canManage(s) && (
-                  <Menu.Item
-                    leftSection={<UserPlus size={14} />}
-                    onClick={() => {
-                      setEditSession(s);
-                      setEditUids(s.participant_uids.filter((u) => u !== s.owner_uid));
-                    }}
-                  >
-                    Participants
-                  </Menu.Item>
-                )}
-                {canManage(s) && (
-                  <>
-                    <Menu.Divider />
-                    <Menu.Item
-                      color="red"
-                      leftSection={<XCircle size={14} />}
-                      onClick={() =>
-                        confirmAction({
-                          title: "Clôturer la session",
-                          message:
-                            "La session est fermée pour tous : plus personne ne peut la rejoindre et elle est convertie en activités. Cette action est définitive.",
-                          confirmLabel: "Clôturer la session",
-                          onConfirm: () => finishMutation.mutate(s.room_name),
-                        })
-                      }
-                    >
-                      Clôturer
-                    </Menu.Item>
-                  </>
-                )}
-              </Menu.Dropdown>
-            </Menu>
-          </Group>
-        );
-      },
+      cell: ({ row }) => (
+        <Group gap="xs" wrap="nowrap" onClick={(e) => e.stopPropagation()}>
+          {canJoin(row.original) && joinButton(row.original, "xs")}
+          {actionsMenu(row.original)}
+        </Group>
+      ),
     },
   ];
 
@@ -283,28 +338,114 @@ export function SessionsPage() {
       <Group justify="space-between">
         <Title order={2}>Sessions</Title>
         {canCreate && (
-          <Button leftSection={<Plus size={16} />} onClick={open}>
+          <Button leftSection={<Plus size={16} />} onClick={openCreate}>
             Nouvelle session
           </Button>
         )}
       </Group>
 
-      <Paper withBorder radius="md" p={sessionsData && sessionsData.sessions.length === 0 ? "md" : 0}>
-        {!sessionsData ? (
-          <ListSkeleton rows={3} />
-        ) : sessionsData.sessions.length ? (
-          <DataTable
-            data={sessionsData.sessions}
-            columns={columns}
-            searchPlaceholder="Rechercher une session"
-            onRowClick={(s) => navigate(`/app/sessions/${s.room_name}`)}
+      {canCreate && all.length > 0 && (
+        <Group gap="sm">
+          {groups.length > 0 && (
+            <Select
+              aria-label="Filtrer par groupe"
+              placeholder="Tous les groupes"
+              clearable
+              value={filterGroup}
+              onChange={setFilterGroup}
+              data={groups.map((g) => ({ value: g.id, label: g.name }))}
+            />
+          )}
+          <Select
+            aria-label="Filtrer par sportif"
+            placeholder="Tous les sportifs"
+            clearable
+            searchable
+            value={filterAthlete}
+            onChange={setFilterAthlete}
+            data={athleteOptions}
           />
-        ) : (
-          <Text size="sm" c="dimmed">
-            Aucune session disponible.
-          </Text>
-        )}
-      </Paper>
+        </Group>
+      )}
+
+      {!sessionsData ? (
+        <ListSkeleton rows={3} />
+      ) : (
+        <>
+          <Title order={4}>Aujourd'hui</Title>
+          {todays.length === 0 ? (
+            <Text size="sm" c="dimmed">
+              {filterGroup || filterAthlete
+                ? "Aucune session aujourd'hui pour ce choix."
+                : canCreate
+                  ? "Aucune session aujourd'hui. « Nouvelle session » permet d'en préparer une."
+                  : "Aucune session aujourd'hui. Votre coach vous ajoutera à la prochaine."}
+            </Text>
+          ) : (
+            <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }}>
+              {todays.map((s) => (
+                <Paper key={s.room_name} withBorder radius="md" p="md">
+                  <Stack gap="xs" h="100%" justify="space-between">
+                    <Group justify="space-between" wrap="nowrap" align="flex-start">
+                      <div>
+                        <Text fw={600}>{s.title || s.room_name}</Text>
+                        <Text size="sm" c="dimmed">
+                          {dayKey(whenOf(s)) === today ? hourOf(whenOf(s)) : `Depuis ${longDay(whenOf(s))}`}
+                          {` · ${audience(s)}`}
+                        </Text>
+                      </div>
+                      {actionsMenu(s)}
+                    </Group>
+                    <Group justify="space-between">
+                      {canJoin(s) ? joinButton(s, "md") : <span />}
+                      {statusBadge(s)}
+                    </Group>
+                  </Stack>
+                </Paper>
+              ))}
+            </SimpleGrid>
+          )}
+
+          {upcoming.length > 0 && (
+            <>
+              <Title order={4}>À venir</Title>
+              <Paper withBorder radius="md" p="sm">
+                <Stack gap="xs">
+                  {upcoming.map((s) => (
+                    <Group key={s.room_name} justify="space-between" wrap="nowrap">
+                      <div>
+                        <Text size="sm" fw={500}>
+                          {s.title || s.room_name}
+                        </Text>
+                        <Text size="xs" c="dimmed">
+                          {longDay(whenOf(s))} à {hourOf(whenOf(s))}
+                          {` · ${audience(s)}`}
+                        </Text>
+                      </div>
+                      {actionsMenu(s)}
+                    </Group>
+                  ))}
+                </Stack>
+              </Paper>
+            </>
+          )}
+
+          {past.length > 0 && (
+            <>
+              <Title order={4}>Passées</Title>
+              <Paper withBorder radius="md">
+                <DataTable
+                  data={past}
+                  columns={columns}
+                  initialSorting={[{ id: "date", desc: true }]}
+                  searchPlaceholder="Rechercher une session"
+                  onRowClick={(s) => navigate(`/app/sessions/${s.room_name}`)}
+                />
+              </Paper>
+            </>
+          )}
+        </>
+      )}
 
       <Modal opened={opened} onClose={close} title="Nouvelle session">
         <form
@@ -321,26 +462,49 @@ export function SessionsPage() {
               value={title}
               onChange={(e) => setTitle(e.currentTarget.value)}
             />
+            <Group grow>
+              <TextInput label="Jour" type="date" required value={day} onChange={(e) => setDay(e.currentTarget.value)} />
+              <TextInput label="Heure" type="time" required value={time} onChange={(e) => setTime(e.currentTarget.value)} />
+            </Group>
             {orgType === "club" && (
-              <Select
-                label="Groupe (optionnel)"
-                clearable
-                value={groupId}
-                onChange={setGroupId}
-                data={
-                  groupsData?.groups.map((g) => ({ value: g.id, label: g.name })) ?? []
-                }
+              <SegmentedControl
+                fullWidth
+                value={mode}
+                onChange={(v) => {
+                  setMode(v as "group" | "people");
+                  setGroupId(null);
+                  setParticipantUids([]);
+                }}
+                data={[
+                  { value: "group", label: "Un groupe" },
+                  { value: "people", label: "Des participants" },
+                ]}
               />
             )}
-            <MultiSelect
-              label="Participants"
-              description="Vous participez automatiquement en tant qu'organisateur."
-              placeholder="Sélectionnez les athlètes et coachs"
-              data={memberOptions}
-              value={participantUids}
-              onChange={setParticipantUids}
-            />
-            <Button type="submit" loading={createMutation.isPending}>
+            {byGroup ? (
+              <Select
+                label="Groupe"
+                description={
+                  groupId
+                    ? `${groupSize} participant${groupSize > 1 ? "s" : ""} inscrit${groupSize > 1 ? "s" : ""}, en plus de vous.`
+                    : "Tous les membres du groupe seront inscrits."
+                }
+                placeholder="Choisissez un groupe"
+                value={groupId}
+                onChange={setGroupId}
+                data={groupsData?.groups.map((g) => ({ value: g.id, label: g.name })) ?? []}
+              />
+            ) : (
+              <MultiSelect
+                label="Participants"
+                description="Vous participez automatiquement en tant qu'organisateur."
+                placeholder="Sélectionnez les athlètes et coachs"
+                data={memberOptions}
+                value={participantUids}
+                onChange={setParticipantUids}
+              />
+            )}
+            <Button type="submit" loading={createMutation.isPending} disabled={nothingChosen}>
               Créer la session
             </Button>
           </Stack>

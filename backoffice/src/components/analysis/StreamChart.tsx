@@ -106,7 +106,7 @@ export function StreamChart({
           spanGaps: true,
         },
         {
-          label: "FC (bpm)",
+          label: "Cardio (bpm)",
           scale: "hr",
           stroke: "#ff6b6b",
           width: 2,
@@ -203,7 +203,7 @@ export function StreamChart({
               }}
             />
             <Text size="xs" c="dimmed">
-              FC (bpm)
+              Cardio (bpm)
             </Text>
           </Group>
           <Group gap={6}>

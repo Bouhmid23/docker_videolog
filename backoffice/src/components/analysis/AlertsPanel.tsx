@@ -8,6 +8,10 @@ export interface AlertsPanelProps {
   onSeek: (ptsMs: number) => void;
 }
 
+/** Nom lisible d'un type d'alerte du serveur (hr_max, speed_min…). */
+const alertName = (type: string) =>
+  type.startsWith("hr") ? "Cardio" : type.startsWith("speed") ? "Vitesse" : type.startsWith("cadence") ? "Cadence" : "Alerte";
+
 export function AlertsPanel({ alerts, onSeek }: AlertsPanelProps) {
   return (
     <Card withBorder radius="md" p="md">
@@ -15,7 +19,7 @@ export function AlertsPanel({ alerts, onSeek }: AlertsPanelProps) {
         <Group gap="xs">
           <AlertTriangle size={18} color="#fa5252" />
           <Text fw={600} size="sm">
-            Alertes session ({alerts.length})
+            Alertes ({alerts.length})
           </Text>
         </Group>
       </Group>
@@ -49,7 +53,7 @@ export function AlertsPanel({ alerts, onSeek }: AlertsPanelProps) {
                   <Stack gap={2} style={{ flex: 1 }}>
                     <Group gap="xs">
                       <Badge size="xs" color="red">
-                        {a.type}
+                        {alertName(a.type)}
                       </Badge>
                       <Badge
                         size="xs"
@@ -66,11 +70,6 @@ export function AlertsPanel({ alerts, onSeek }: AlertsPanelProps) {
                     {a.value != null && a.threshold != null && (
                       <Text size="xs" c="dimmed">
                         Valeur : {a.value} (seuil : {a.threshold})
-                      </Text>
-                    )}
-                    {a.participant && (
-                      <Text size="xs" c="dimmed">
-                        Athlète : {a.participant}
                       </Text>
                     )}
                   </Stack>

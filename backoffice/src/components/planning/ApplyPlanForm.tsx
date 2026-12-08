@@ -118,7 +118,14 @@ export function ApplyPlanForm({ orgId, plan, onClose }: { orgId: string; plan: T
       {targets.length > 0 && first && count > 0 && (
         <div>
           <Text size="sm">
-            Plan {first === last ? `du ${label(first)}` : `du ${label(first)} au ${label(last)}`} :{" "}
+            Plan du <b>{label(first)}</b>
+            {first !== last && (
+              <>
+                {" "}
+                au <b>{label(last)}</b>
+              </>
+            )}
+            ,{" "}
             <b>
               {count} séance{count > 1 ? "s" : ""} prévue{count > 1 ? "s" : ""}
             </b>{" "}

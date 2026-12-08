@@ -264,6 +264,9 @@ export interface SessionRecording {
 }
 
 export interface SessionDetail {
+  group_id?: string | null;
+  owner_uid?: string;
+  scheduled_at?: string | null;
   room_name: string;
   title?: string;
   org_id: string;
@@ -316,6 +319,7 @@ export interface CoachMarker {
   label: string;
   note?: string | null;
   category: string;
+  participant_uid?: string | null;
   created_by?: string;
   author_name?: string;
   created_at?: string;
