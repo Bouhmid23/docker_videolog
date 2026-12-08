@@ -267,6 +267,7 @@ export interface SessionDetail {
   group_id?: string | null;
   owner_uid?: string;
   scheduled_at?: string | null;
+  activities?: { id: string; uid: string }[];
   room_name: string;
   title?: string;
   org_id: string;

@@ -16,6 +16,7 @@ import {
   TextInput,
   Textarea,
   Title,
+  Tooltip,
 } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
@@ -64,9 +65,6 @@ export function SessionDetailPage() {
   const [videoDurationMs, setVideoDurationMs] = useState(0);
   const [chartOpen, setChartOpen] = useState(true);
   const [chosenUid, setChosenUid] = useState<string | null>(null);
-  const [generatedActivityId, setGeneratedActivityId] = useState<string | null>(
-    null
-  );
 
   const [modalOpened, { open: openModal, close: closeModal }] =
     useDisclosure(false);
@@ -155,9 +153,6 @@ export function SessionDetailPage() {
       queryClient.invalidateQueries({ queryKey: ["sessions", orgId] });
       queryClient.invalidateQueries({ queryKey: ["activities", orgId] });
       queryClient.invalidateQueries({ queryKey: ["calendar", orgId] });
-      if (res?.activity_ids?.length) {
-        setGeneratedActivityId(res.activity_ids[0]);
-      }
       const count = res?.converted_count ?? 0;
       notifications.show({
         color: "teal",
@@ -187,11 +182,9 @@ export function SessionDetailPage() {
         method: "POST",
       }),
     onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["session-detail", orgId, roomName] });
       queryClient.invalidateQueries({ queryKey: ["activities", orgId] });
       queryClient.invalidateQueries({ queryKey: ["calendar", orgId] });
-      if (res.activities?.length) {
-        setGeneratedActivityId(res.activities[0].id);
-      }
       notifications.show({
         color: res.converted_count > 0 ? "teal" : "blue",
         message:
@@ -438,6 +431,7 @@ export function SessionDetailPage() {
   }
 
   const personName = people.find((p) => p.uid === personUid)?.display_name;
+  const personActivity = session.activities?.find((a) => a.uid === personUid);
   const whenIso = session.scheduled_at ?? session.created_at;
   const when = whenIso ? parseUtc(whenIso) : null;
   const groupName = groupsData?.groups.find((g) => g.id === session.group_id)?.name;
@@ -560,28 +554,26 @@ export function SessionDetailPage() {
                 Clôturer la session
               </Button>
             )}
-            {canManageMarkers && telemetry.length > 0 && (
-              <Button
-                size="xs"
-                color="teal"
-                variant="light"
-                leftSection={<RefreshCw size={14} />}
-                loading={convertLiveMutation.isPending}
-                onClick={() => convertLiveMutation.mutate()}
-              >
-                Créer l&apos;activité
-              </Button>
-            )}
-            {generatedActivityId && (
-              <Button
-                size="xs"
-                variant="outline"
-                color="teal"
-                component={Link}
-                to={`/app/activities/${generatedActivityId}`}
-              >
+            {personActivity ? (
+              <Button size="xs" variant="light" color="teal" component={Link} to={`/app/activities/${personActivity.id}`}>
                 Voir l&apos;activité
               </Button>
+            ) : (
+              canManageMarkers &&
+              telemetry.length > 0 && (
+                <Tooltip label="Ajoute cette session à l'historique d'entraînement.">
+                  <Button
+                    size="xs"
+                    color="teal"
+                    variant="light"
+                    leftSection={<RefreshCw size={14} />}
+                    loading={convertLiveMutation.isPending}
+                    onClick={() => convertLiveMutation.mutate()}
+                  >
+                    Créer l&apos;activité
+                  </Button>
+                </Tooltip>
+              )
             )}
             {session.finished ? (
               <Badge color="gray">Terminée</Badge>

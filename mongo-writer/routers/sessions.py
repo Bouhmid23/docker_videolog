@@ -354,8 +354,18 @@ async def get_session_detail(
         else "not_started"
     )
 
+    # Activités déjà créées depuis cette session (une par sportif).
+    act_query: dict[str, Any] = {
+        "org_id": org_id,
+        "source_ref": {"$in": [f"live:{room_name}:{u}" for u in participant_uids]},
+    }
+    if ctx.role == "athlete":
+        act_query["uid"] = ctx.account.uid
+    act_docs = await db_mod.activities_col.find(act_query, {"uid": 1}).to_list(length=200)
+
     joinable, joinable_reason = is_room_joinable(session)
     return {
+        "activities": [{"id": str(a["_id"]), "uid": a.get("uid")} for a in act_docs],
         "room_name": session["room_name"],
         "title": session.get("title", ""),
         "org_id": session.get("org_id", org_id),
