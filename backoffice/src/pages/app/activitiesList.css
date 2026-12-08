@@ -1,0 +1,32 @@
+/* Titre d'un jour : un trait sépare les journées, aujourd'hui ressort en bleu. */
+.vl-day-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.vl-day-title::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--vl-line);
+}
+.vl-day-title.today {
+  color: var(--mantine-primary-color-filled);
+}
+.vl-day-title.today::after {
+  border-color: var(--mantine-primary-color-filled);
+}
+/* Ligne d'un sportif : visiblement cliquable, même sans survol. */
+.vl-act-row {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--vl-line);
+  border-radius: 8px;
+  background: rgb(255 255 255 / 3%);
+}
+.vl-act-row:hover,
+.vl-act-row:focus-visible {
+  border-color: var(--mantine-primary-color-filled);
+  background: rgb(24 171 248 / 10%);
+}
