@@ -41,7 +41,6 @@ export function WorkoutIntensityBar({
         return (
           <div
             key={b.index}
-            title={`${b.kind} · ${Math.round(b.duration_s / 60)} min @ ${b.intensity_pct}%`}
             style={{
               width: `${wPct}%`,
               height: `${hPct}%`,

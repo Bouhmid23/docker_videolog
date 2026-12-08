@@ -1,27 +1,31 @@
 import { useState } from "react";
 import {
-  ActionIcon,
-  Badge,
   Button,
   Card,
   Group,
+  Modal,
   Select,
   SimpleGrid,
   Stack,
   Text,
   TextInput,
+  ThemeIcon,
   Title,
   Tooltip,
 } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Dumbbell, Pencil, Plus, Trash2 } from "lucide-react";
+import { CalendarPlus, Copy, Dumbbell, Pencil, Plus, Trash2 } from "lucide-react";
 import { useAuth } from "../../auth/AuthProvider";
+import { PlanTemplateForm } from "../../components/planning/PlanTemplateForm";
 import { WorkoutBuilderModal } from "../../components/planning/WorkoutBuilderModal";
 import { WorkoutIntensityBar } from "../../components/planning/WorkoutIntensityBar";
 import { ApiError, apiFetch } from "../../lib/api";
 import { SPORTS, formatSportLabel } from "../../lib/constants";
+import { effortLevel } from "../../lib/effort";
+import { sportVisual } from "../../lib/sportVisual";
+import { summarizeBlocks } from "../../lib/workoutText";
 import type { WorkoutStep, WorkoutTemplate } from "../../types";
 import { confirmAction } from "../../components/ui/confirm";
 import { ListSkeleton } from "../../components/ui/Skeletons";
@@ -40,6 +44,10 @@ export function WorkoutsLibraryPage() {
   const [editingTemplate, setEditingTemplate] = useState<WorkoutTemplate | null>(
     null
   );
+
+  const [detail, setDetail] = useState<WorkoutTemplate | null>(null);
+  const [planning, setPlanning] = useState(false);
+  const detailEffort = detail ? effortLevel(detail.estimated_tss, detail.estimated_duration_s) : null;
 
   const { data, isLoading } = useQuery<{ items: WorkoutTemplate[] }>({
     queryKey: ["workout-templates", orgId, sportFilter],
@@ -66,7 +74,7 @@ export function WorkoutsLibraryPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["workout-templates", orgId] });
       closeModal();
-      notifications.show({ color: "teal", message: "Modèle de séance créé." });
+      notifications.show({ color: "teal", message: "Séance type créée." });
     },
     onError: (err) => {
       notifications.show({
@@ -97,7 +105,7 @@ export function WorkoutsLibraryPage() {
       queryClient.invalidateQueries({ queryKey: ["workout-templates", orgId] });
       setEditingTemplate(null);
       closeModal();
-      notifications.show({ color: "teal", message: "Modèle de séance mis à jour." });
+      notifications.show({ color: "teal", message: "Séance type mise à jour." });
     },
     onError: (err) => {
       notifications.show({
@@ -114,7 +122,7 @@ export function WorkoutsLibraryPage() {
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["workout-templates", orgId] });
-      notifications.show({ color: "teal", message: "Modèle dupliqué." });
+      notifications.show({ color: "teal", message: "Séance type dupliquée." });
     },
   });
 
@@ -125,7 +133,7 @@ export function WorkoutsLibraryPage() {
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["workout-templates", orgId] });
-      notifications.show({ color: "teal", message: "Modèle supprimé." });
+      notifications.show({ color: "teal", message: "Séance type supprimée." });
     },
   });
 
@@ -138,7 +146,7 @@ export function WorkoutsLibraryPage() {
       <Group justify="space-between" align="center" wrap="wrap">
         <Group gap="xs">
           <Dumbbell size={24} color="#18abf8" />
-          <Title order={2}>Bibliothèque de séances</Title>
+          <Title order={2}>Séances types</Title>
         </Group>
         {isStaff && (
           <Button
@@ -148,14 +156,14 @@ export function WorkoutsLibraryPage() {
               openModal();
             }}
           >
-            Nouveau modèle
+            Nouvelle séance type
           </Button>
         )}
       </Group>
 
       <Group gap="sm" wrap="wrap">
         <TextInput
-          placeholder="Rechercher un modèle..."
+          placeholder="Rechercher une séance..."
           value={search}
           onChange={(e) => setSearch(e.currentTarget.value)}
           style={{ width: 240 }}
@@ -176,69 +184,89 @@ export function WorkoutsLibraryPage() {
       ) : items.length === 0 ? (
         <Card withBorder p="lg">
           <Text c="dimmed" style={{ textAlign: "center" }}>
-            Aucun modèle de séance dans la bibliothèque.
+            {search || sportFilter
+              ? "Aucune séance type ne correspond à votre recherche."
+              : "Aucune séance type. Créez-en une avec « Nouvelle séance type » : vous pourrez la réutiliser dans le calendrier."}
           </Text>
         </Card>
       ) : (
         <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
-          {items.map((tpl) => (
-            <Card key={tpl.id} withBorder radius="md" p="md">
+          {items.map((tpl) => {
+            const v = sportVisual(tpl.sport);
+            const effort = effortLevel(tpl.estimated_tss, tpl.estimated_duration_s);
+            return (
+            <Card
+              key={tpl.id}
+              withBorder
+              radius="md"
+              p="md"
+              className="vl-row vl-row-bordered"
+              role="button"
+              tabIndex={0}
+              aria-label={`Voir la séance ${tpl.name}`}
+              onClick={() => {
+                setPlanning(false);
+                setDetail(tpl);
+              }}
+              onKeyDown={(e) => {
+                if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+                  e.preventDefault();
+                  setPlanning(false);
+                  setDetail(tpl);
+                }
+              }}
+              style={{ borderLeft: `4px solid ${v.color}` }}
+            >
               <Stack gap="xs">
                 <Group justify="space-between" align="flex-start" wrap="nowrap">
-                  <div>
-                    <Text fw={700}>{tpl.name}</Text>
-                    <Badge size="xs" color="cyan" variant="light">
-                      {formatSportLabel(tpl.sport)}
-                    </Badge>
-                  </div>
-                  {isStaff && (
-                    <Group gap={4}>
-                      <Tooltip label="Modifier">
-                        <ActionIcon aria-label="Modifier"
-                          size="sm"
-                          variant="subtle"
-                          onClick={() => {
-                            setEditingTemplate(tpl);
-                            openModal();
-                          }}
-                        >
-                          <Pencil size={14} />
-                        </ActionIcon>
-                      </Tooltip>
-                      <Tooltip label="Dupliquer">
-                        <ActionIcon aria-label="Dupliquer"
-                          size="sm"
-                          variant="subtle"
-                          onClick={() => duplicateMutation.mutate(tpl.id)}
-                        >
-                          <Copy size={14} />
-                        </ActionIcon>
-                      </Tooltip>
-                      <Tooltip label="Supprimer">
-                        <ActionIcon aria-label="Supprimer"
-                          size="sm"
-                          color="red"
-                          variant="subtle"
-                          onClick={() =>
- confirmAction({ title: "Supprimer la séance type", message: "Cette séance sera supprimée de la bibliothèque.", confirmLabel: "Supprimer la séance", onConfirm: () => deleteMutation.mutate(tpl.id) })
-}
-                        >
-                          <Trash2 size={14} />
-                        </ActionIcon>
-                      </Tooltip>
-                    </Group>
-                  )}
+                  <Group gap="sm" wrap="nowrap" style={{ minWidth: 0 }}>
+                    <ThemeIcon variant="light" size={38} radius="md" style={{ color: v.color, backgroundColor: `${v.color}26` }}>
+                      <v.icon size={20} aria-hidden />
+                    </ThemeIcon>
+                    <div style={{ minWidth: 0 }}>
+                      <Text fw={700} lineClamp={2}>{tpl.name}</Text>
+                      <Text size="xs" c="dimmed">{formatSportLabel(tpl.sport)}</Text>
+                    </div>
+                  </Group>
                 </Group>
 
-                <WorkoutIntensityBar blocks={tpl.blocks} height={38} />
+                {tpl.blocks.length > 0 && (
+                  <Tooltip
+                    withArrow
+                    multiline
+                    w={260}
+                    events={{ hover: true, focus: true, touch: true }}
+                    label={
+                      <>
+                        {summarizeBlocks(tpl.blocks).map((line, i) => (
+                          <div key={i}>• {line}</div>
+                        ))}
+                      </>
+                    }
+                  >
+                    <div tabIndex={0} aria-label="Déroulé de la séance" style={{ cursor: "help" }}>
+                      <WorkoutIntensityBar blocks={tpl.blocks} height={38} />
+                    </div>
+                  </Tooltip>
+                )}
 
-                <Group gap="xs">
-                  <Badge size="xs" variant="outline" color="gray">
+                <Group justify="space-between" gap="xs">
+                  <Text size="sm" fw={700}>
                     {Math.round(tpl.estimated_duration_s / 60)} min
-                  </Badge>
-                  <Badge size="xs" variant="outline" color="grape">
-                    Charge : ~{tpl.estimated_tss} pts
-                  </Badge>
+                  </Text>
+                  {effort && (
+                    <Tooltip
+                      withArrow
+                      multiline
+                      w={230}
+                      events={{ hover: true, focus: true, touch: true }}
+                      label="Difficulté moyenne de la séance : Facile, Modéré, Dur ou Très dur."
+                    >
+                      <Text size="sm" fw={700} c={effort.color} tabIndex={0} style={{ cursor: "help" }}>
+                        {effort.label}
+                      </Text>
+                    </Tooltip>
+                  )}
                 </Group>
 
                 {tpl.description && (
@@ -248,9 +276,102 @@ export function WorkoutsLibraryPage() {
                 )}
               </Stack>
             </Card>
-          ))}
+            );
+          })}
         </SimpleGrid>
       )}
+
+      <Modal opened={Boolean(detail)} onClose={() => setDetail(null)} title={detail?.name ?? ""} size="sm">
+        {detail && planning && (
+          <PlanTemplateForm
+            orgId={orgId}
+            template={detail}
+            onCancel={() => setPlanning(false)}
+            onDone={() => setDetail(null)}
+          />
+        )}
+        {detail && !planning && (
+          <Stack gap="sm">
+            <Text size="sm" c="dimmed">
+              {formatSportLabel(detail.sport)} · {Math.round(detail.estimated_duration_s / 60)} min
+              {detailEffort && (
+                <Text span fw={700} c={detailEffort.color}>
+                  {" "}
+                  · {detailEffort.label}
+                </Text>
+              )}
+            </Text>
+            {detail.blocks.length > 0 && (
+              <>
+                <WorkoutIntensityBar blocks={detail.blocks} height={38} />
+                <Stack gap={2}>
+                  {summarizeBlocks(detail.blocks).map((line, i) => (
+                    <Text key={i} size="sm">
+                      • {line}
+                    </Text>
+                  ))}
+                </Stack>
+              </>
+            )}
+            {detail.description && (
+              <Text size="sm" c="dimmed">
+                {detail.description}
+              </Text>
+            )}
+            {isStaff && (
+              <Button leftSection={<CalendarPlus size={16} />} onClick={() => setPlanning(true)}>
+                Planifier
+              </Button>
+            )}
+            {isStaff && (
+              <Group justify="space-between" gap="xs">
+                <Button
+                  size="xs"
+                  variant="subtle"
+                  color="red"
+                  leftSection={<Trash2 size={14} />}
+                  onClick={() =>
+                    confirmAction({
+                      title: "Supprimer la séance type",
+                      message: `« ${detail.name} » sera supprimée de la bibliothèque.`,
+                      confirmLabel: "Supprimer la séance",
+                      onConfirm: () => {
+                        deleteMutation.mutate(detail.id);
+                        setDetail(null);
+                      },
+                    })
+                  }
+                >
+                  Supprimer
+                </Button>
+                <Group gap="xs">
+                  <Button
+                    size="xs"
+                    variant="default"
+                    leftSection={<Copy size={14} />}
+                    loading={duplicateMutation.isPending}
+                    onClick={() => duplicateMutation.mutate(detail.id, { onSuccess: () => setDetail(null) })}
+                  >
+                    Dupliquer
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="default"
+                    leftSection={<Pencil size={14} />}
+                    onClick={() => {
+                      setEditingTemplate(detail);
+                      setDetail(null);
+                      openModal();
+                    }}
+                  >
+                    Modifier
+                  </Button>
+                </Group>
+              </Group>
+            )}
+          </Stack>
+        )}
+      </Modal>
 
       <WorkoutBuilderModal
         opened={modalOpened}
@@ -261,7 +382,7 @@ export function WorkoutsLibraryPage() {
         titleLabel={
           editingTemplate
             ? `Modifier : ${editingTemplate.name}`
-            : "Créer un modèle de séance"
+            : "Nouvelle séance type"
         }
         initialName={editingTemplate?.name ?? ""}
         initialSport={editingTemplate?.sport ?? "cyclisme"}
