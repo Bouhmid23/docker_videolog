@@ -26,8 +26,8 @@ import {
 import { useDisclosure } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, Flag, Plus, Trash2, Video } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, Flag, Plus, Trash2, Video } from "lucide-react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../auth/AuthProvider";
 import { WorkoutIntensityBar } from "../../components/planning/WorkoutIntensityBar";
 import { confirmAction } from "../../components/ui/confirm";
@@ -258,10 +258,14 @@ export function CalendarPage() {
   const queryClient = useQueryClient();
 
   const [view, setView] = useState<"week" | "month">("week");
-  const [anchor, setAnchor] = useState(() => mondayOf(new Date()));
-  const [selectedUid, setSelectedUid] = useState<string>(
-    () => localStorage.getItem("videolog_calendar_uid") ?? me?.uid ?? ""
-  );
+  /* Le sportif et le jour à montrer viennent du lien (?uid=…&date=…) ; depuis le menu, rien n'est choisi */
+  const [params, setParams] = useSearchParams();
+  const selectedUid = params.get("uid") ?? "";
+  const setSelectedUid = (uid: string) => setParams({ uid }, { replace: true });
+  const [anchor, setAnchor] = useState(() => {
+    const d = fromIso(params.get("date") ?? "");
+    return mondayOf(Number.isNaN(d.getTime()) ? new Date() : d);
+  });
 
   const [addOpened, { open: openAdd, close: closeAdd }] = useDisclosure(false);
   const [addDate, setAddDate] = useState(todayIso);
@@ -348,7 +352,7 @@ export function CalendarPage() {
   const effectiveUid = isStaff
     ? athletes.some((a) => a.uid === selectedUid)
       ? selectedUid
-      : (athletes[0]?.uid ?? "")
+      : ""
     : (me?.uid ?? "");
   /* Comme les séances : seulement ceux du sportif affiché (le tableau de bord montre tout le club) */
   const pendingGoals = allPendingGoals.filter((g) => g.uid === effectiveUid);
@@ -510,7 +514,6 @@ export function CalendarPage() {
   const openPendingGoal = (g: GoalItem) => {
     setListKind(null);
     setSelectedUid(g.uid);
-    localStorage.setItem("videolog_calendar_uid", g.uid);
     showDate(g.date);
     setGoalDetail(g);
   };
@@ -767,12 +770,14 @@ export function CalendarPage() {
   );
 
   const noAthlete = isStaff && membersData && athletes.length === 0;
+  /* Le coach n'a encore choisi personne : ni période, ni totaux, ni ajout */
+  const nobodyChosen = isStaff && !noAthlete && !effectiveUid;
 
   return (
     <Stack gap="md">
       <Group justify="space-between" align="center" wrap="wrap">
         <Title order={2}>{isStaff ? "Calendrier" : "Mon calendrier"}</Title>
-        <Group gap="xs">
+        <Group gap="xs" display={nobodyChosen ? "none" : undefined}>
           <Tooltip label="Une compétition ou une échéance visée (ex : un marathon)" withArrow multiline w={220}>
             <Button
               variant="light"
@@ -815,10 +820,7 @@ export function CalendarPage() {
                   placeholder="Choisir un sportif"
                   value={effectiveUid || null}
                   onChange={(v) => {
-                    if (v) {
-                      setSelectedUid(v);
-                      localStorage.setItem("videolog_calendar_uid", v);
-                    }
+                    if (v) setSelectedUid(v);
                   }}
                   data={athletes.map((m) => ({ value: m.uid, label: memberName(m) }))}
                 />
@@ -827,7 +829,7 @@ export function CalendarPage() {
           ) : (
             <Text fw={600}>Votre planning d&apos;entraînement</Text>
           )}
-          <Group gap="xs" wrap="wrap">
+          <Group gap="xs" wrap="wrap" display={nobodyChosen ? "none" : undefined}>
             <SegmentedControl
               size="xs"
               value={view}
@@ -850,6 +852,18 @@ export function CalendarPage() {
         </Group>
       </Paper>
 
+      {nobodyChosen ? (
+        <Paper withBorder radius="md" p="xl">
+          <Stack align="center" gap={6}>
+            <ThemeIcon variant="light" size={48} radius="xl">
+              <CalendarDays size={24} />
+            </ThemeIcon>
+            <Text fw={700} ta="center">
+              Choisissez un sportif pour afficher son calendrier
+            </Text>
+          </Stack>
+        </Paper>
+      ) : (
       <Paper withBorder radius="md" p="md">
         <Stack gap="md">
       <Group justify="space-between" align="center" wrap="wrap">
@@ -1095,6 +1109,7 @@ export function CalendarPage() {
       )}
         </Stack>
       </Paper>
+      )}
 
       {/* Détail d'une séance */}
       <Modal opened={Boolean(detail)} onClose={() => setDetailId(null)} title={detail?.title ?? ""} size="md">

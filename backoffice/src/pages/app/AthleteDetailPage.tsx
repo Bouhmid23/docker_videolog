@@ -651,7 +651,7 @@ export function AthleteDetailPage() {
       </div>
 
       <Section icon={CalendarDays} title="Ma semaine">
-        <WeekStrip data={thisWeek} />
+        <WeekStrip data={thisWeek} uid={uid ?? ""} />
       </Section>
 
       <Section
@@ -675,7 +675,7 @@ export function AthleteDetailPage() {
           icon={CalendarClock}
           title="Prochaine séance"
           action={
-            <Button size="compact-xs" variant="subtle" component={Link} to="/app/calendar">
+            <Button size="compact-xs" variant="subtle" component={Link} to={`/app/calendar?uid=${encodeURIComponent(uid ?? "")}`}>
               Calendrier
             </Button>
           }

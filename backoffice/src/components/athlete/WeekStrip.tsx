@@ -33,7 +33,7 @@ function fmtDuration(s: number): string {
 }
 
 /** La semaine de l'athlète en 7 pastilles : fait, manqué, prévu, repos. */
-export function WeekStrip({ data }: { data: CalendarResponse | undefined }) {
+export function WeekStrip({ data, uid }: { data: CalendarResponse | undefined; uid: string }) {
   const navigate = useNavigate();
   const monday = mondayOfThisWeek();
   const todayStr = ymd(new Date());
@@ -81,7 +81,7 @@ export function WeekStrip({ data }: { data: CalendarResponse | undefined }) {
           const col = COLORS[c.state];
           const open = () => {
             if (c.activityId) navigate(`/app/activities/${c.activityId}`);
-            else if (c.state !== "rest") navigate("/app/calendar");
+            else if (c.state !== "rest") navigate(`/app/calendar?uid=${encodeURIComponent(uid)}&date=${c.date}`);
           };
           return (
             <Tooltip key={c.date} label={c.label || "Repos"} withArrow openDelay={150}>

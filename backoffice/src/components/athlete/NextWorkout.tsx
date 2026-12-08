@@ -39,6 +39,7 @@ function fmtDuration(s: number): string {
 export function NextWorkout({ workouts }: { workouts: PlannedWorkout[] }) {
   const navigate = useNavigate();
   const [next, ...rest] = workouts;
+  const openInCalendar = (w: PlannedWorkout) => navigate(`/app/calendar?uid=${encodeURIComponent(w.uid)}&date=${w.date}`);
   if (!next) return null;
   const { icon: Icon, color } = sportVisual(next.sport);
   return (
@@ -48,7 +49,7 @@ export function NextWorkout({ workouts }: { workouts: PlannedWorkout[] }) {
         wrap="nowrap"
         gap="md"
         p="md"
-        onClick={() => navigate("/app/calendar")}
+        onClick={() => openInCalendar(next)}
         style={{ background: `linear-gradient(135deg, ${color}18, transparent 60%)` }}
       >
         <ThemeIcon size={60} radius="lg" variant="light" style={{ color, backgroundColor: `${color}26`, flexShrink: 0 }}>
@@ -93,7 +94,7 @@ export function NextWorkout({ workouts }: { workouts: PlannedWorkout[] }) {
                 justify="space-between"
                 wrap="nowrap"
                 p="xs"
-                onClick={() => navigate("/app/calendar")}
+                onClick={() => openInCalendar(w)}
               >
                 <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
                   <v.icon size={16} color={v.color} aria-hidden style={{ flexShrink: 0 }} />

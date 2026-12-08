@@ -275,8 +275,7 @@ export function DashboardPage() {
       label: "Voir",
       color: "orange",
       onClick: () => {
-        if (missed.length === 1) localStorage.setItem("videolog_calendar_uid", missed[0].uid);
-        navigate("/app/calendar");
+        navigate(missed.length === 1 ? `/app/calendar?uid=${encodeURIComponent(missed[0].uid)}` : "/app/calendar");
       },
     });
   if (pendingGoals.length > 0)
@@ -293,8 +292,7 @@ export function DashboardPage() {
       label: "Renseigner",
       color: "orange",
       onClick: () => {
-        if (pendingGoals.length === 1) localStorage.setItem("videolog_calendar_uid", pendingGoals[0].uid);
-        navigate("/app/calendar");
+        navigate(pendingGoals.length === 1 ? `/app/calendar?uid=${encodeURIComponent(pendingGoals[0].uid)}` : "/app/calendar");
       },
     });
   if (noThresholds.length > 0)
