@@ -1,503 +1,497 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
-  Accordion,
   Alert,
+  Avatar,
   Badge,
   Button,
   Card,
-  Divider,
   Group,
-  Modal,
   Paper,
   SegmentedControl,
-  Select,
   SimpleGrid,
   Stack,
   Table,
   Text,
+  ThemeIcon,
   Title,
+  Tooltip,
+  UnstyledButton,
 } from "@mantine/core";
-import { useDisclosure } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import { useQuery } from "@tanstack/react-query";
-import { Download, FileText, HeartPulse, HelpCircle, Printer, TrendingUp, Users } from "lucide-react";
+import { ArrowLeft, BatteryCharging, CalendarCheck, ChevronRight, CircleHelp, Dumbbell, Flame, Download, type LucideIcon } from "lucide-react";
+import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../auth/AuthProvider";
+import { PowerRecords } from "../../components/analysis/PowerRecords";
 import { PmcChart } from "../../components/analysis/PmcChart";
+import { GoalCountdown } from "../../components/athlete/GoalCountdown";
+import { daysUntil } from "../../components/athlete/NextWorkout";
+import { SideDrawers, type SideDrawer } from "../../components/analysis/SideDrawers";
+import { PageSkeleton } from "../../components/ui/Skeletons";
 import { ApiError, apiDownloadBlob, apiFetch } from "../../lib/api";
+import { formatSportLabel } from "../../lib/constants";
+import { parseUtc } from "../../lib/dates";
 import type {
+  ActivitySummary,
+  GoalItem,
+  AthleteKpiRow,
   AthleteReport,
   AthletesKpisResponse,
   DailyMetricPoint,
   MeanMaxAggregate,
-  OrgMember,
   WellnessEntry,
 } from "../../types";
-import { MultiSelect } from "../../components/ui/MultiSelect";
 
-export function PerformancePage() {
-  const { me, activeMembership } = useAuth();
-  const orgId = activeMembership?.org_id ?? "";
-  const role = activeMembership?.role ?? "athlete";
-  const isStaff = role === "owner" || role === "admin" || role === "coach";
+type StatusKey = "tired" | "rested" | "normal" | "none";
 
-  const [selectedUid, setSelectedUid] = useState<string>("");
-  const [compareUids, setCompareUids] = useState<string[]>([]);
-  const [daysRange, setDaysRange] = useState("90");
-  const [reportOpened, { open: openReport, close: closeReport }] = useDisclosure(false);
+const STATUS: Record<StatusKey, { label: string; face: string; color: string; advice: string }> = {
+  tired: { label: "Très fatigué", face: "😫", color: "red", advice: "Allégez ses prochaines séances." },
+  rested: { label: "Reposé", face: "😄", color: "teal", advice: "Prêt pour une grosse séance ou une compétition." },
+  normal: { label: "Entraînement normal", face: "🙂", color: "blue", advice: "Rien à changer pour le moment." },
+  none: { label: "Pas assez de données", face: "😶", color: "gray", advice: "Il faut des activités avec cardio ou puissance pour juger sa forme." },
+};
+
+function statusOf(hasData: boolean, freshness: number): StatusKey {
+  if (!hasData) return "none";
+  if (freshness < -25) return "tired";
+  return freshness > 5 ? "rested" : "normal";
+}
+
+const rowStatus = (r: AthleteKpiRow) => statusOf(r.tss_28d > 0 || r.ctl >= 1, r.tsb);
+const signed = (v: number) => `${v > 0 ? "+" : ""}${Math.round(v)}`;
+const plural = (n: number, word: string) => `${n} ${word}${n > 1 ? "s" : ""}`;
+
+// Repères indicatifs, pour que le chiffre parle.
+function levelHint(level: number): string {
+  if (level < 20) return "débute ou reprend";
+  if (level < 50) return "sportif régulier";
+  return level < 80 ? "bien entraîné" : "très gros volume";
+}
+
+function fatigueHint(fatigue: number, level: number): string {
+  if (fatigue < level * 0.8) return "moins que d'habitude";
+  return fatigue > level * 1.3 ? "plus que d'habitude" : "comme d'habitude";
+}
+
+function hours(seconds: number): string {
+  const min = Math.round(seconds / 60);
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, "0")}`;
+}
+
+function Help({ text }: { text: string }) {
+  return (
+    <Tooltip label={text} multiline w={250} events={{ hover: true, focus: true, touch: true }}>
+      <CircleHelp size={14} tabIndex={0} aria-label={text} style={{ opacity: 0.6, flexShrink: 0 }} />
+    </Tooltip>
+  );
+}
+
+function Figure({
+  label,
+  help,
+  icon: Icon,
+  color,
+  hint,
+  children,
+}: { label: string; help: string; icon: LucideIcon; color: string; hint: string; children: ReactNode }) {
+  return (
+    <Paper withBorder p="md" radius="md">
+      <Group gap="xs" wrap="nowrap" mb={6}>
+        <ThemeIcon variant="light" color={color} radius="md" size={30}>
+          <Icon size={17} />
+        </ThemeIcon>
+        <Text size="sm" c="dimmed" style={{ flex: 1 }}>
+          {label}
+        </Text>
+        <Help text={help} />
+      </Group>
+      <Text size="xl" fw={700}>
+        {children}
+      </Text>
+      <Text size="sm" c="dimmed">
+        {hint}
+      </Text>
+    </Paper>
+  );
+}
+
+/** Toute l'équipe : qui va bien, qui est trop fatigué. */
+function Team({ orgId, onPick }: { orgId: string; onPick: (uid: string) => void }) {
+  const { data, isLoading, error } = useQuery<AthletesKpisResponse>({
+    queryKey: ["athletes-kpis", orgId],
+    queryFn: () => apiFetch<AthletesKpisResponse>(`/v1/orgs/${orgId}/analytics/athletes-kpis`),
+    enabled: Boolean(orgId),
+  });
+
+  if (isLoading) return <PageSkeleton />;
+  if (error) return <Alert color="red">Impossible de charger l&apos;équipe.</Alert>;
+
+  const order: StatusKey[] = ["tired", "rested", "normal", "none"];
+  const rows = [...(data?.athletes ?? [])].sort(
+    (a, b) => order.indexOf(rowStatus(a)) - order.indexOf(rowStatus(b)) || a.name.localeCompare(b.name),
+  );
+
+  return (
+    <Stack gap="md">
+      <div>
+        <Title order={2}>Forme de l&apos;équipe</Title>
+        <Text size="sm" c="dimmed">
+          Qui est reposé, qui est trop fatigué. Cliquez sur un sportif pour voir son évolution.
+        </Text>
+      </div>
+      {rows.length === 0 && (
+        <Alert color="blue" variant="light">
+          Aucun sportif pour le moment. Invitez-en un depuis la page Invitations.
+        </Alert>
+      )}
+      <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="sm">
+        {rows.map((r) => {
+          const status = STATUS[rowStatus(r)];
+          const planned = r.planned_total_28d;
+          return (
+            <UnstyledButton key={r.uid} onClick={() => onPick(r.uid)}>
+              <Paper
+                withBorder
+                p="md"
+                radius="md"
+                h="100%"
+                style={{ borderLeft: `4px solid var(--mantine-color-${status.color}-6)` }}
+              >
+                <Group justify="space-between" wrap="nowrap" mb={8}>
+                  <Group gap="sm" wrap="nowrap">
+                    <Avatar radius="xl" color={status.color} size={40}>
+                      {r.name.split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase()}
+                    </Avatar>
+                    <Text fw={700}>{r.name}</Text>
+                  </Group>
+                  <ChevronRight size={16} style={{ opacity: 0.5 }} />
+                </Group>
+                <Group gap={6} mb={8} wrap="nowrap">
+                  <Text size="xl" lh={1} aria-hidden>
+                    {status.face}
+                  </Text>
+                  <Badge color={status.color} variant="light">
+                    {status.label}
+                  </Badge>
+                </Group>
+                <Text size="sm" c="dimmed">
+                  {plural(r.activities_count_7d, "activité")} sur les 7 derniers jours
+                </Text>
+                {planned != null && (
+                  <Text size="sm" c="dimmed">
+                    {planned > 0
+                      ? `${r.planned_done_28d} séances faites sur ${planned} prévues (4 semaines)`
+                      : "Aucune séance prévue (4 semaines)"}
+                  </Text>
+                )}
+              </Paper>
+            </UnstyledButton>
+          );
+        })}
+      </SimpleGrid>
+    </Stack>
+  );
+}
+
+/** La fiche d'un sportif. */
+function Athlete({ orgId, uid, name, onBack }: { orgId: string; uid: string; name: string; onBack?: () => void }) {
+  const [days, setDays] = useState("90");
   const [pdfLoading, setPdfLoading] = useState(false);
+  const fromIso = new Date(Date.now() - Number(days) * 86400 * 1000).toISOString().slice(0, 10);
+  const query = new URLSearchParams({ uid, from: fromIso }).toString();
 
-  const handleDownloadPdf = async () => {
-    if (!orgId || !effectiveUid) return;
+  const { data: pmc, isLoading } = useQuery<{ items: DailyMetricPoint[] }>({
+    queryKey: ["pmc", orgId, uid, fromIso],
+    queryFn: () => apiFetch(`/v1/orgs/${orgId}/analytics/pmc?${query}&include_projected=true`),
+    enabled: Boolean(orgId && uid),
+  });
+  const { data: records } = useQuery<MeanMaxAggregate>({
+    queryKey: ["mean-max", orgId, uid, fromIso],
+    queryFn: () => apiFetch(`/v1/orgs/${orgId}/analytics/mean-max?${query}`),
+    enabled: Boolean(orgId && uid),
+  });
+  const { data: wellness } = useQuery<{ items: WellnessEntry[] }>({
+    queryKey: ["wellness", orgId, uid],
+    queryFn: () => apiFetch(`/v1/orgs/${orgId}/wellness?uid=${encodeURIComponent(uid)}`),
+    enabled: Boolean(orgId && uid),
+  });
+
+  const { data: report } = useQuery<AthleteReport>({
+    queryKey: ["athlete-report", orgId, uid, days],
+    queryFn: () => apiFetch(`/v1/orgs/${orgId}/analytics/report?${new URLSearchParams({ uid, days })}`),
+    enabled: Boolean(orgId && uid),
+  });
+  const sports = report?.by_sport ?? [];
+  const planned = report?.compliance;
+  const { data: goals } = useQuery<{ items: GoalItem[] }>({
+    queryKey: ["athlete-goals", orgId, uid],
+    queryFn: () => apiFetch(`/v1/orgs/${orgId}/goals?uid=${encodeURIComponent(uid)}`),
+    enabled: Boolean(orgId && uid),
+  });
+  const { data: recent } = useQuery<{ items: ActivitySummary[] }>({
+    queryKey: ["athlete-recent", orgId, uid],
+    queryFn: () => apiFetch(`/v1/orgs/${orgId}/activities?uid=${encodeURIComponent(uid)}&limit=5`),
+    enabled: Boolean(orgId && uid),
+  });
+  const activities = recent?.items ?? [];
+
+  const downloadPdf = async () => {
     setPdfLoading(true);
     try {
-      const q = new URLSearchParams({ days: daysRange, uid: effectiveUid });
-      await apiDownloadBlob(
-        `/v1/orgs/${orgId}/analytics/report/pdf?${q.toString()}`,
-        `bilan_${effectiveUid}_${daysRange}j.pdf`
-      );
+      const q = new URLSearchParams({ days, uid });
+      await apiDownloadBlob(`/v1/orgs/${orgId}/analytics/report/pdf?${q.toString()}`, `bilan_${days}j.pdf`);
     } catch (err) {
-      notifications.show({
-        color: "red",
-        message: err instanceof ApiError ? err.detail : "Impossible de générer le PDF.",
-      });
+      notifications.show({ color: "red", message: err instanceof ApiError ? err.detail : "Impossible de générer le PDF." });
     } finally {
       setPdfLoading(false);
     }
   };
 
-  const fromIso = new Date(Date.now() - Number(daysRange) * 86400 * 1000)
-    .toISOString()
-    .slice(0, 10);
+  const items = pmc?.items ?? [];
+  const today = new Date().toISOString().slice(0, 10);
+  const now = items.filter((i) => i.date <= today).slice(-1)[0];
+  const hasData = items.some((i) => i.date <= today && i.tss > 0) || (now?.ctl ?? 0) >= 1;
+  const status = STATUS[statusOf(hasData, now?.tsb ?? 0)];
+  const entries = wellness?.items ?? [];
 
-  const { data: membersData } = useQuery<{ members: OrgMember[] }>({
-    queryKey: ["members", orgId, "athlete"],
-    queryFn: () =>
-      apiFetch<{ members: OrgMember[] }>(`/v1/orgs/${orgId}/members?role=athlete`),
-    enabled: Boolean(orgId && isStaff),
-  });
-  const athletes = membersData?.members ?? [];
-  const effectiveUid = isStaff
-    ? athletes.some((a) => a.uid === selectedUid)
-      ? selectedUid
-      : athletes[0]?.uid ?? ""
-    : me?.uid ?? "";
-
-  const { data: pmcData } = useQuery<{ items: DailyMetricPoint[] }>({
-    queryKey: ["pmc", orgId, effectiveUid, fromIso],
-    queryFn: () => {
-      const q = new URLSearchParams({ from: fromIso, include_projected: "true" });
-      if (effectiveUid) q.set("uid", effectiveUid);
-      return apiFetch<{ items: DailyMetricPoint[] }>(
-        `/v1/orgs/${orgId}/analytics/pmc?${q.toString()}`
-      );
+  const drawers: SideDrawer[] = [
+    {
+      id: "records",
+      label: "Records",
+      content: <PowerRecords records={records?.power ?? {}} />,
     },
-    enabled: Boolean(orgId && effectiveUid),
-  });
-
-  const { data: mmData } = useQuery<MeanMaxAggregate>({
-    queryKey: ["mean-max", orgId, effectiveUid, fromIso],
-    queryFn: () => {
-      const q = new URLSearchParams({ from: fromIso });
-      if (effectiveUid) q.set("uid", effectiveUid);
-      return apiFetch<MeanMaxAggregate>(
-        `/v1/orgs/${orgId}/analytics/mean-max?${q.toString()}`
-      );
+    {
+      id: "wellness",
+      label: `Journal (${entries.length})`,
+      content: (
+        <Stack gap="xs">
+          <Group gap={6}>
+            <Title order={5}>Ce que dit le sportif (30 jours)</Title>
+            <Help text="Ses notes des 30 derniers jours, de 1 à 5." />
+          </Group>
+          {entries.length === 0 && <Text size="sm" c="dimmed">Aucune saisie sur les 30 derniers jours.</Text>}
+          {entries.map((w) => (
+            <Paper key={w.date} withBorder p="sm" radius="md">
+              <Text size="sm" fw={700} mb={4}>
+                {new Date(`${w.date}T00:00:00`).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })}
+              </Text>
+              {w.sleep_h != null && <Text size="sm">Sommeil : {w.sleep_h} h</Text>}
+              {w.sleep_quality != null && <Text size="sm">Qualité du sommeil : {w.sleep_quality}/5</Text>}
+              {w.fatigue != null && <Text size="sm">Fatigue : {w.fatigue}/5</Text>}
+              {w.soreness != null && <Text size="sm">Courbatures : {w.soreness}/5</Text>}
+              {w.stress != null && <Text size="sm">Stress : {w.stress}/5</Text>}
+            </Paper>
+          ))}
+        </Stack>
+      ),
     },
-    enabled: Boolean(orgId && effectiveUid),
-  });
-
-  const { data: wellData } = useQuery<{ items: WellnessEntry[] }>({
-    queryKey: ["wellness", orgId, effectiveUid],
-    queryFn: () => {
-      const q = effectiveUid ? `?uid=${encodeURIComponent(effectiveUid)}` : "";
-      return apiFetch<{ items: WellnessEntry[] }>(`/v1/orgs/${orgId}/wellness${q}`);
-    },
-    enabled: Boolean(orgId && effectiveUid),
-  });
-
-  const { data: teamKpis } = useQuery<AthletesKpisResponse>({
-    queryKey: ["athletes-kpis", orgId, compareUids.join(",")],
-    queryFn: () => {
-      const q = compareUids.length > 0 ? `?uids=${encodeURIComponent(compareUids.join(","))}` : "";
-      return apiFetch<AthletesKpisResponse>(`/v1/orgs/${orgId}/analytics/athletes-kpis${q}`);
-    },
-    enabled: Boolean(orgId && isStaff && athletes.length > 0),
-  });
-
-  const { data: reportData } = useQuery<AthleteReport>({
-    queryKey: ["athlete-report", orgId, effectiveUid, daysRange],
-    queryFn: () => {
-      const q = new URLSearchParams({ days: daysRange });
-      if (effectiveUid) q.set("uid", effectiveUid);
-      return apiFetch<AthleteReport>(`/v1/orgs/${orgId}/analytics/report?${q.toString()}`);
-    },
-    enabled: Boolean(orgId && effectiveUid && reportOpened),
-  });
-
-  const pmcItems = pmcData?.items ?? [];
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const currentMetric =
-    pmcItems.filter((i) => !i.is_projected && i.date <= todayIso).slice(-1)[0] ??
-    pmcItems[pmcItems.length - 1];
-
-  const wellItems = wellData?.items ?? [];
-  const powerRecords = Object.entries(mmData?.power ?? {});
+  ];
 
   return (
-    <Stack gap="lg">
-      <Group justify="space-between" align="center" wrap="wrap">
-        <Group gap="xs">
-          <TrendingUp size={24} color="#18abf8" />
-          <Title order={2}>Forme &amp; Charge d&apos;entraînement</Title>
-        </Group>
-
-        <Group gap="xs">
-          {isStaff && (membersData?.members ?? []).length > 0 && (
-            <Select
-              placeholder="Athlète"
-              value={effectiveUid}
-              onChange={(v) => v && setSelectedUid(v)}
-              data={(membersData?.members ?? []).map((m) => ({
-                value: m.uid,
-                label:
-                  `${m.first_name ?? ""} ${m.last_name ?? ""}`.trim() ||
-                  m.email ||
-                  m.uid,
-              }))}
-              style={{ width: 220 }}
-            />
+    <SideDrawers drawers={drawers}>
+      <Stack gap="md">
+        <Group justify="space-between" wrap="wrap">
+          {onBack ? (
+            <Button variant="subtle" leftSection={<ArrowLeft size={16} />} onClick={onBack}>
+              Toute l&apos;équipe
+            </Button>
+          ) : (
+            <span />
           )}
-          <SegmentedControl
-            size="xs"
-            value={daysRange}
-            onChange={setDaysRange}
-            data={[
-              { value: "30", label: "30j" },
-              { value: "90", label: "90j" },
-              { value: "180", label: "6m" },
-              { value: "365", label: "1an" },
-            ]}
-          />
-          <Button
-            size="xs"
-            variant="light"
-            leftSection={<FileText size={14} />}
-            onClick={openReport}
-            disabled={!effectiveUid}
-          >
-            Bilan / Export
-          </Button>
+          <Group gap="sm">
+            <Text size="sm" c="dimmed">
+              Période
+            </Text>
+            <SegmentedControl
+              size="xs"
+              value={days}
+              onChange={setDays}
+              data={[
+                { value: "30", label: "1 mois" },
+                { value: "90", label: "3 mois" },
+                { value: "180", label: "6 mois" },
+                { value: "365", label: "1 an" },
+              ]}
+            />
+            <Button size="xs" variant="light" leftSection={<Download size={14} />} loading={pdfLoading} onClick={downloadPdf}>
+              Télécharger le bilan (PDF)
+            </Button>
+          </Group>
         </Group>
-      </Group>
 
-      {isStaff && membersData && athletes.length === 0 && (
-        <Alert color="blue" variant="light">
-          Aucun athlète n&apos;est encore rattaché à cette organisation. Invitez un athlète depuis la page Membres pour suivre ses KPIs et courbes de performance.
-        </Alert>
-      )}
+        <Title order={2}>{name}</Title>
 
-      <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm">
-        <Paper withBorder p="md" radius="md">
-          <Text size="xs" c="dimmed">FORME DE FOND (42j)</Text>
-          <Text size="xl" fw={700} c="#18abf8">
-            {currentMetric ? currentMetric.ctl.toFixed(1) : "0.0"}
-          </Text>
-          <Text size="xs" c="dimmed">Condition physique</Text>
-        </Paper>
-        <Paper withBorder p="md" radius="md">
-          <Text size="xs" c="dimmed">FATIGUE RÉCENTE (7j)</Text>
-          <Text size="xl" fw={700} c="#ff922b">
-            {currentMetric ? currentMetric.atl.toFixed(1) : "0.0"}
-          </Text>
-          <Text size="xs" c="dimmed">Charge des derniers jours</Text>
-        </Paper>
-        <Paper withBorder p="md" radius="md">
-          <Text size="xs" c="dimmed">FRAÎCHEUR</Text>
-          <Text
-            size="xl"
-            fw={700}
-            c={(currentMetric?.tsb ?? 0) >= 0 ? "#3ddc97" : "#fa5252"}
-          >
-            {currentMetric ? currentMetric.tsb.toFixed(1) : "0.0"}
-          </Text>
-          <Text size="xs" c="dimmed">Équilibre forme / fatigue</Text>
-        </Paper>
-        <Paper withBorder p="md" radius="md">
-          <Text size="xs" c="dimmed">PROGRESSION HEBDO</Text>
-          <Text size="xl" fw={700}>
-            {currentMetric ? `${currentMetric.ramp_rate > 0 ? "+" : ""}${currentMetric.ramp_rate.toFixed(1)}` : "0.0"}
-          </Text>
-        </Paper>
-      </SimpleGrid>
-
-      <Card withBorder radius="md" p="md">
-        <Title order={4} mb="sm">Courbe Forme / Fatigue / Fraîcheur (avec projection 28j)</Title>
-        {pmcItems.length > 0 ? (
-          <PmcChart items={pmcItems} />
+        {isLoading ? (
+          <PageSkeleton />
         ) : (
-          <Text size="sm" c="dimmed">Aucune donnée de charge disponible.</Text>
-        )}
-
-        <Accordion variant="separated" mt="md">
-          <Accordion.Item value="how-it-works">
-            <Accordion.Control icon={<HelpCircle size={16} color="#18abf8" />}>
-              <Text size="sm" fw={600}>
-                Comment sont calculées ces valeurs et comment tester leur évolution ?
-              </Text>
-            </Accordion.Control>
-            <Accordion.Panel>
-              <Stack gap="xs">
-                <Text size="xs" c="dimmed">
-                  Chaque activité enregistrée (ou séance planifiée pour la projection à 28 jours) génère un{" "}
-                  <strong>score d&apos;effort quotidien</strong> calculé à partir de sa durée et de son intensité
-                  (ex. 1 h à intensité seuil ≈ 100 pts d&apos;effort).
-                </Text>
-                <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="xs">
-                  <Paper withBorder p="xs" radius="sm">
-                    <Text size="xs" fw={700} c="#18abf8">Forme de fond (42 jours)</Text>
-                    <Text size="xs" c="dimmed">
-                      Moyenne exponentielle sur 42 jours :{" "}
-                      <code>Forme(j) = Forme(j-1) + (Effort(j) - Forme(j-1)) / 42</code>.
-                      Elle augmente lentement avec la régularité et baisse doucement au repos.
-                    </Text>
-                  </Paper>
-                  <Paper withBorder p="xs" radius="sm">
-                    <Text size="xs" fw={700} c="#ff922b">Fatigue récente (7 jours)</Text>
-                    <Text size="xs" c="dimmed">
-                      Moyenne exponentielle sur 7 jours :{" "}
-                      <code>Fatigue(j) = Fatigue(j-1) + (Effort(j) - Fatigue(j-1)) / 7</code>.
-                      Elle réagit vite après une grosse séance ou un bloc d&apos;entraînement.
-                    </Text>
-                  </Paper>
-                  <Paper withBorder p="xs" radius="sm">
-                    <Text size="xs" fw={700} c="#3ddc97">Fraîcheur (équilibre)</Text>
-                    <Text size="xs" c="dimmed">
-                      Écart avant la séance du jour : <code>Fraîcheur(j) = Forme(j-1) - Fatigue(j-1)</code>.
-                      Positive = athlète reposé / prêt pour un objectif ; négative = en phase de charge.
-                    </Text>
-                  </Paper>
-                  <Paper withBorder p="xs" radius="sm">
-                    <Text size="xs" fw={700}>Progression hebdo &amp; test</Text>
-                    <Text size="xs" c="dimmed">
-                      Variation de la Forme sur 7 jours (<code>Forme(J) - Forme(J-7)</code>). Pour tester
-                      l&apos;évolution : importez un fichier <code>.fit</code> dans <strong>Activités</strong> ou
-                      planifiez des séances futures dans <strong>Calendrier</strong> (projection en pointillés).
-                    </Text>
-                  </Paper>
-                </SimpleGrid>
-              </Stack>
-            </Accordion.Panel>
-          </Accordion.Item>
-        </Accordion>
-      </Card>
-
-      {powerRecords.length > 0 && (
-        <Card withBorder radius="md" p="md">
-          <Title order={4} mb="sm">Records de puissance sur la période (Mean-Max)</Title>
-          <SimpleGrid cols={{ base: 3, sm: 6, md: 11 }} spacing="xs">
-            {powerRecords.map(([dur, val]) => (
-              <Paper key={dur} withBorder p="xs" radius="sm" style={{ textAlign: "center" }}>
-                <Text size="xs" c="dimmed">
-                  {Number(dur) >= 60 ? `${Number(dur) / 60}m` : `${dur}s`}
-                </Text>
-                <Text fw={700} size="sm">{Math.round(val)} W</Text>
-              </Paper>
-            ))}
-          </SimpleGrid>
-        </Card>
-      )}
-
-      <Card withBorder radius="md" p="md">
-        <Group gap="xs" mb="sm">
-          <HeartPulse size={18} color="#ff6b6b" />
-          <Title order={4}>Journal de forme & récupération</Title>
-        </Group>
-        {wellItems.length === 0 ? (
-          <Text size="sm" c="dimmed">Aucune saisie de forme sur les 30 derniers jours.</Text>
-        ) : (
-          <Table.ScrollContainer minWidth={640}>
-<Table striped>
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th>Date</Table.Th>
-                <Table.Th>Sommeil</Table.Th>
-                <Table.Th>Qualité</Table.Th>
-                <Table.Th>Fatigue</Table.Th>
-                <Table.Th>Courbatures</Table.Th>
-                <Table.Th>Stress</Table.Th>
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {wellItems.map((w) => (
-                <Table.Tr key={w.date}>
-                  <Table.Td>{w.date}</Table.Td>
-                  <Table.Td>{w.sleep_h != null ? `${w.sleep_h} h` : "—"}</Table.Td>
-                  <Table.Td>{w.sleep_quality ?? "—"}/5</Table.Td>
-                  <Table.Td>{w.fatigue ?? "—"}/5</Table.Td>
-                  <Table.Td>{w.soreness ?? "—"}/5</Table.Td>
-                  <Table.Td>{w.stress ?? "—"}/5</Table.Td>
-                </Table.Tr>
-              ))}
-            </Table.Tbody>
-          </Table>
-</Table.ScrollContainer>
-        )}
-      </Card>
-
-      {isStaff && athletes.length > 0 && teamKpis && (
-        <Card withBorder p="md" radius="md">
-          <Stack gap="md">
-            <Group justify="space-between" align="center" wrap="wrap">
-              <Group gap="xs">
-                <Users size={18} color="#18abf8" />
-                <Title order={4}>Comparateur &amp; KPIs d&apos;équipe</Title>
-              </Group>
-              <MultiSelect
-                placeholder="Filtrer les athlètes à comparer"
-                size="xs"
-                clearable
-                value={compareUids}
-                onChange={setCompareUids}
-                data={athletes.map((a) => ({
-                  value: a.uid,
-                  label: `${a.first_name ?? ""} ${a.last_name ?? ""}`.trim() || a.email || a.uid,
-                }))}
-                style={{ minWidth: 260 }}
-              />
-            </Group>
-
-            <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm">
-              <Paper withBorder p="sm" radius="md">
-                <Text size="xs" c="dimmed">ATHLÈTES SUIVIS</Text>
-                <Text size="lg" fw={700}>{teamKpis.team.athletes_count}</Text>
-              </Paper>
-              <Paper withBorder p="sm" radius="md">
-                <Text size="xs" c="dimmed">FORME MOYENNE</Text>
-                <Text size="lg" fw={700} c="#18abf8">{teamKpis.team.avg_ctl.toFixed(1)}</Text>
-              </Paper>
-              <Paper withBorder p="sm" radius="md">
-                <Text size="xs" c="dimmed">EFFORT 7J ÉQUIPE</Text>
-                <Text size="lg" fw={700} c="#ff922b">{teamKpis.team.total_tss_7d.toFixed(0)} pts</Text>
-              </Paper>
-              <Paper withBorder p="sm" radius="md">
-                <Text size="xs" c="dimmed">ASSIDUITÉ MOYENNE</Text>
-                <Text size="lg" fw={700} c="teal">{teamKpis.team.avg_compliance_pct.toFixed(1)}%</Text>
-              </Paper>
+          <>
+            <SimpleGrid cols={{ base: 1, md: 3 }} spacing="sm">
+              <Alert color={status.color} variant="light" title={`${status.face} ${status.label}`} radius="md">
+                {status.advice}
+              </Alert>
+              {goals?.items.some((g) => daysUntil(g.date) >= 0) ? (
+                <GoalCountdown goals={goals.items} />
+              ) : (
+                <Paper withBorder radius="md" p="md">
+                  <Text size="sm" c="dimmed">
+                    Aucun objectif à venir.
+                  </Text>
+                </Paper>
+              )}
+              {planned && (
+                <Paper withBorder radius="md" p="md">
+                  <Group gap="sm" wrap="nowrap" h="100%">
+                    <ThemeIcon variant="light" color="cyan" radius="md" size={44}>
+                      <CalendarCheck size={22} />
+                    </ThemeIcon>
+                    {planned.planned_total > 0 ? (
+                      <div>
+                        <Text size="xl" fw={700}>
+                          {planned.planned_done} / {planned.planned_total}
+                        </Text>
+                        <Text size="sm" c="dimmed">
+                          séances prévues faites sur la période
+                        </Text>
+                      </div>
+                    ) : (
+                      <Text size="sm" c="dimmed">
+                        Aucune séance prévue sur la période.
+                      </Text>
+                    )}
+                  </Group>
+                </Paper>
+              )}
             </SimpleGrid>
 
-            <Table.ScrollContainer minWidth={640}>
-<Table striped highlightOnHover>
-              <Table.Thead>
-                <Table.Tr>
-                  <Table.Th>Athlète</Table.Th>
-                  <Table.Th>Forme</Table.Th>
-                  <Table.Th>Fatigue</Table.Th>
-                  <Table.Th>Fraîcheur</Table.Th>
-                  <Table.Th>Effort 7j</Table.Th>
-                  <Table.Th>Effort 28j</Table.Th>
-                  <Table.Th>Assiduité 28j</Table.Th>
-                </Table.Tr>
-              </Table.Thead>
-              <Table.Tbody>
-                {teamKpis.athletes.map((row) => (
-                  <Table.Tr
-                    key={row.uid}
-                    style={{ cursor: "pointer" }}
-                    onClick={() => setSelectedUid(row.uid)}
-                  >
-                    <Table.Td fw={600}>{row.name}</Table.Td>
-                    <Table.Td>{row.ctl.toFixed(1)}</Table.Td>
-                    <Table.Td>{row.atl.toFixed(1)}</Table.Td>
-                    <Table.Td>
-                      <Badge color={row.tsb < -25 ? "red" : row.tsb > 5 ? "teal" : "gray"} variant="light">
-                        {row.tsb > 0 ? `+${row.tsb.toFixed(1)}` : row.tsb.toFixed(1)}
-                      </Badge>
-                    </Table.Td>
-                    <Table.Td>{row.tss_7d.toFixed(0)}</Table.Td>
-                    <Table.Td>{row.tss_28d.toFixed(0)}</Table.Td>
-                    <Table.Td>{row.compliance_pct_28d.toFixed(1)}%</Table.Td>
-                  </Table.Tr>
-                ))}
-              </Table.Tbody>
-            </Table>
-</Table.ScrollContainer>
-          </Stack>
-        </Card>
-      )}
+            {hasData && now && <Text fw={700}>Aujourd&apos;hui</Text>}
+            {hasData && now && (
+              <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="sm">
+                <Figure
+                  label="Niveau"
+                  icon={Dumbbell}
+                  color="blue"
+                  hint={levelHint(now.ctl)}
+                  help="L'effort moyen par jour sur les 6 dernières semaines (une heure à fond = 100). Moins de 20 : débute ou reprend. 20 à 50 : régulier. 50 à 80 : bien entraîné. Pas de maximum."
+                >
+                  {Math.round(now.ctl)}
+                </Figure>
+                <Figure
+                  label="Fatigue"
+                  icon={Flame}
+                  color="orange"
+                  hint={fatigueHint(now.atl, now.ctl)}
+                  help="Le même calcul sur les 7 derniers jours. À comparer au niveau : bien au-dessus, il force plus que d'habitude ; en dessous, il récupère."
+                >
+                  {Math.round(now.atl)}
+                </Figure>
+                <Figure
+                  label="Fraîcheur"
+                  icon={BatteryCharging}
+                  color="teal"
+                  hint={status.label.toLowerCase()}
+                  help="Niveau moins fatigue (d'après la veille). Au-dessus de +5 : reposé. De -25 à +5 : normal. En dessous de -25 : très fatigué."
+                >
+                  {signed(now.tsb)}
+                </Figure>
+              </SimpleGrid>
+            )}
 
-      <Modal opened={reportOpened} onClose={closeReport} title="Bilan athlète exportable" size="lg">
-        {!reportData ? (
-          <Text size="sm" c="dimmed">Chargement du bilan...</Text>
-        ) : (
-          <Stack gap="md">
-            <Group justify="space-between">
-              <div>
-                <Title order={4}>{reportData.athlete_name}</Title>
-                <Text size="xs" c="dimmed">
-                  Période : {reportData.period.from} → {reportData.period.to} ({reportData.period.days} jours)
+            {hasData && (
+              <Card withBorder radius="md" p="md">
+                <Group justify="space-between" mb="sm" wrap="wrap">
+                  <Title order={4}>Son évolution</Title>
+                </Group>
+                <PmcChart items={items} />
+                <Text size="xs" c="dimmed" mt="xs">
+                  À droite du trait jaune : ce qui se passera s&apos;il suit son calendrier. Une journée sans séance prévue
+                  compte comme du repos.
                 </Text>
-              </div>
-              <Group gap="xs">
-                <Button
-                  size="xs"
-                  color="cyan"
-                  leftSection={<Download size={14} />}
-                  loading={pdfLoading}
-                  onClick={handleDownloadPdf}
-                >
-                  Télécharger PDF
-                </Button>
-                <Button
-                  size="xs"
-                  variant="light"
-                  leftSection={<Printer size={14} />}
-                  onClick={() => window.print()}
-                >
-                  Imprimer
-                </Button>
-              </Group>
-            </Group>
-            <Divider />
-            <SimpleGrid cols={2} spacing="sm">
-              <Paper withBorder p="sm" radius="md">
-                <Text size="xs" c="dimmed">ACTIVITÉS</Text>
-                <Text fw={700}>{reportData.activities.count} séance(s)</Text>
-                <Text size="xs" c="dimmed">
-                  {(reportData.activities.total_duration_s / 3600).toFixed(1)} h · {reportData.activities.total_distance_km} km · {reportData.activities.total_tss} TSS
-                </Text>
-              </Paper>
-              <Paper withBorder p="sm" radius="md">
-                <Text size="xs" c="dimmed">CONFORMITÉ PLAN</Text>
-                <Text fw={700} c="teal">{reportData.compliance.pct}%</Text>
-                <Text size="xs" c="dimmed">
-                  {reportData.compliance.planned_done} / {reportData.compliance.planned_total} séances réalisées
-                </Text>
-              </Paper>
-              <Paper withBorder p="sm" radius="md">
-                <Text size="xs" c="dimmed">CHARGE PMC (FIN DE PÉRIODE)</Text>
-                <Text fw={700}>
-                  CTL {reportData.pmc.end ? reportData.pmc.end.ctl.toFixed(1) : "—"} · ATL {reportData.pmc.end ? reportData.pmc.end.atl.toFixed(1) : "—"} · TSB {reportData.pmc.end ? reportData.pmc.end.tsb.toFixed(1) : "—"}
-                </Text>
-              </Paper>
-              <Paper withBorder p="sm" radius="md">
-                <Text size="xs" c="dimmed">FORME MOYENNE</Text>
-                <Text fw={700}>
-                  Sommeil : {reportData.wellness.avg_sleep_h != null ? `${reportData.wellness.avg_sleep_h} h` : "—"} · Fatigue : {reportData.wellness.avg_fatigue != null ? `${reportData.wellness.avg_fatigue}/5` : "—"}
-                </Text>
-              </Paper>
-            </SimpleGrid>
-            <Paper withBorder p="sm" radius="md">
-              <Text size="xs" c="dimmed" mb={4}>RECORDS DE PUISSANCE SUR LA PÉRIODE</Text>
-              <Group gap="lg">
-                <Text size="sm">5s : <strong>{reportData.records_power_w["5s"] ?? "—"} W</strong></Text>
-                <Text size="sm">1m : <strong>{reportData.records_power_w["1m"] ?? "—"} W</strong></Text>
-                <Text size="sm">5m : <strong>{reportData.records_power_w["5m"] ?? "—"} W</strong></Text>
-                <Text size="sm">20m : <strong>{reportData.records_power_w["20m"] ?? "—"} W</strong></Text>
-              </Group>
-            </Paper>
-          </Stack>
+              </Card>
+            )}
+
+            {activities.length > 0 && (
+              <Card withBorder radius="md" p="md">
+                <Title order={4} mb="sm">
+                  Ses dernières activités
+                </Title>
+                <Stack gap="xs">
+                  {activities.map((a) => (
+                    <UnstyledButton key={a.id} component={Link} to={`/app/activities/${a.id}`}>
+                      <Paper withBorder radius="md" p="sm">
+                        <Group justify="space-between" wrap="nowrap">
+                          <div>
+                            <Text size="sm" fw={600}>
+                              {a.title}
+                            </Text>
+                            <Text size="xs" c="dimmed">
+                              {parseUtc(a.start_time).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })}
+                              {" · "}
+                              {hours(a.duration_s)}
+                            </Text>
+                          </div>
+                          <ChevronRight size={16} style={{ opacity: 0.5 }} />
+                        </Group>
+                      </Paper>
+                    </UnstyledButton>
+                  ))}
+                </Stack>
+              </Card>
+            )}
+
+            {sports.length > 0 && (
+              <Card withBorder radius="md" p="md">
+                <Group gap={6} mb="sm">
+                  <Title order={4}>Répartition par discipline</Title>
+                  <Help text="Ce qu'il a fait sur la période choisie, sport par sport. La charge est la somme des efforts de ses séances." />
+                </Group>
+                <Table.ScrollContainer minWidth={480}>
+                  <Table striped>
+                    <Table.Thead>
+                      <Table.Tr>
+                        <Table.Th>Discipline</Table.Th>
+                        <Table.Th>Séances</Table.Th>
+                        <Table.Th>Durée</Table.Th>
+                        <Table.Th>Distance</Table.Th>
+                        <Table.Th>Charge</Table.Th>
+                      </Table.Tr>
+                    </Table.Thead>
+                    <Table.Tbody>
+                      {sports.map((row) => (
+                        <Table.Tr key={row.sport}>
+                          <Table.Td fw={600}>{formatSportLabel(row.sport)}</Table.Td>
+                          <Table.Td>{row.count}</Table.Td>
+                          <Table.Td>{hours(row.duration_s)}</Table.Td>
+                          <Table.Td>{row.distance_km > 0 ? `${row.distance_km.toFixed(1).replace(".", ",")} km` : "—"}</Table.Td>
+                          <Table.Td>{Math.round(row.tss)}</Table.Td>
+                        </Table.Tr>
+                      ))}
+                    </Table.Tbody>
+                  </Table>
+                </Table.ScrollContainer>
+              </Card>
+            )}
+          </>
         )}
-      </Modal>
-    </Stack>
+      </Stack>
+    </SideDrawers>
   );
+}
+
+export function PerformancePage() {
+  const { me, activeMembership } = useAuth();
+  const orgId = activeMembership?.org_id ?? "";
+  const isStaff = (activeMembership?.role ?? "athlete") !== "athlete";
+  const [params, setParams] = useSearchParams();
+  const uid = isStaff ? (params.get("uid") ?? "") : (me?.uid ?? "");
+
+  const { data } = useQuery<AthletesKpisResponse>({
+    queryKey: ["athletes-kpis", orgId],
+    queryFn: () => apiFetch<AthletesKpisResponse>(`/v1/orgs/${orgId}/analytics/athletes-kpis`),
+    enabled: Boolean(orgId && isStaff),
+  });
+
+  if (!uid) return <Team orgId={orgId} onPick={(u) => setParams({ uid: u })} />;
+
+  const name = isStaff ? (data?.athletes.find((a) => a.uid === uid)?.name ?? "") : "Ma forme";
+  return <Athlete key={uid} orgId={orgId} uid={uid} name={name} onBack={isStaff ? () => setParams({}) : undefined} />;
 }

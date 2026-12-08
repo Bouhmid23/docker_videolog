@@ -33,7 +33,6 @@ import {
   Route,
   Smile,
   Trash2,
-  Trophy,
   Video,
   type LucideIcon,
 } from "lucide-react";
@@ -44,6 +43,7 @@ import { formatPts } from "../../components/analysis/timeUtils";
 import { ApiError, apiFetch } from "../../lib/api";
 import { formatSportLabel } from "../../lib/constants";
 import { AlertsPanel } from "../../components/analysis/AlertsPanel";
+import { PowerRecords } from "../../components/analysis/PowerRecords";
 import { MarkersPanel } from "../../components/analysis/MarkersPanel";
 import { ReplayAvatarPanel } from "../../components/analysis/ReplayAvatarPanel";
 import { SideDrawers, type SideDrawer } from "../../components/analysis/SideDrawers";
@@ -91,10 +91,6 @@ const POWER_ZONES = [
   "tenable moins de 2 minutes",
   "sprint, quelques secondes",
 ];
-
-function shortDuration(s: number): string {
-  return s < 60 ? `${s} s` : `${Math.round(s / 60)} min`;
-}
 
 /** Le « ? » qui explique, au survol ou au doigt. */
 function Help({ text }: { text: string }) {
@@ -165,34 +161,6 @@ function Zones({
           );
         })}
       </Stack>
-    </Card>
-  );
-}
-
-/** La meilleure puissance tenue sur chaque durée : une case par durée. */
-function Records({ records }: { records: Record<string, number> }) {
-  const rows = Object.entries(records).sort(([a], [b]) => Number(a) - Number(b));
-  return (
-    <Card withBorder radius="md" p="md">
-      <Group gap={6} mb="sm" wrap="nowrap">
-        <ThemeIcon variant="light" color="yellow" radius="md" size={28}>
-          <Trophy size={16} />
-        </ThemeIcon>
-        <Title order={5}>Records</Title>
-        <Help text="La plus grosse puissance moyenne gardée pendant une durée donnée. « 314 W pendant 30 s » veut dire que sa meilleure demi-minute était à 314 W." />
-      </Group>
-      <SimpleGrid cols={2} spacing="xs">
-        {rows.map(([dur, val]) => (
-          <Paper key={dur} withBorder radius="md" p="xs" ta="center">
-            <Text fw={700} size="lg" c="grape">
-              {Math.round(val)} W
-            </Text>
-            <Text size="xs" c="dimmed">
-              pendant {shortDuration(Number(dur))}
-            </Text>
-          </Paper>
-        ))}
-      </SimpleGrid>
     </Card>
   );
 }
@@ -447,7 +415,7 @@ export function ActivityDetailPage() {
                     zones={powerZonesDist}
                   />
                 )}
-                {m.mean_max_power && Object.keys(m.mean_max_power).length > 0 && <Records records={m.mean_max_power} />}
+                {m.mean_max_power && Object.keys(m.mean_max_power).length > 0 && <PowerRecords records={m.mean_max_power} />}
               </Stack>
             ),
           },
@@ -596,7 +564,7 @@ export function ActivityDetailPage() {
               </Text>
               <Group gap={6} wrap="nowrap">
                 <Text size="xs" c="dimmed">
-                  Fatigue prévue :{" "}
+                  Charge prévue :{" "}
                   <Text span fw={600} c="#eef2f6">
                     {Math.round(activity.planned_workout_summary.estimated_tss)}
                   </Text>{" "}
@@ -605,7 +573,7 @@ export function ActivityDetailPage() {
                     {m.tss != null ? Math.round(m.tss) : "—"}
                   </Text>
                 </Text>
-                <Help text="C'est la « charge » : une note de fatigue. Le coach en attendait une, voici celle réellement atteinte. Deux chiffres proches veulent dire que l'effort demandé a été fait." />
+                <Help text="La charge est l'effort demandé au corps. Le coach en attendait une, voici celle réellement atteinte. Deux chiffres proches : la séance a été faite comme prévu." />
               </Group>
               {activity.planned_workout_summary.compliance && (
                 <Badge
@@ -639,7 +607,7 @@ export function ActivityDetailPage() {
             {m.avg_hr != null ? `${Math.round(m.avg_hr)}` : "—"} / {m.max_hr != null ? `${m.max_hr}` : "—"}
           </Text>
         </Figure>
-        <Figure label="CHARGE" icon={Flame} color="grape" help="La fatigue laissée par la séance. Elle monte si on s'entraîne longtemps ou fort. Moins de 30 : léger. De 30 à 70 : moyen. Plus de 70 : grosse séance, prévoir du repos.">
+        <Figure label="CHARGE" icon={Flame} color="grape" help="L'effort que la séance a demandé au corps. Elle monte si on s'entraîne longtemps ou fort. Moins de 30 : léger. De 30 à 70 : moyen. Plus de 70 : grosse séance, prévoir du repos.">
           <Text fw={700} size="lg" c="grape">
             {m.tss != null ? Math.round(m.tss) : "—"}
           </Text>

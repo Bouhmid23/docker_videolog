@@ -106,5 +106,28 @@ async def recompute_pmc(
             for row in series
         ]
         await db_mod.daily_metrics_col.bulk_write(ops, ordered=False)
+    # Une vieille estimation antérieure au début du calcul ne doit pas rester.
+    await db_mod.daily_metrics_col.delete_many(
+        {"org_id": org_id, "uid": uid, "is_projected": True, "date": {"$lt": start_date.isoformat()}}
+    )
 
     return series
+
+
+async def refresh_stale_pmc(org_id: str, uids: list[str]) -> None:
+    """Recalcule les sportifs dont un jour passé porte encore une estimation.
+
+    Une estimation compte les séances prévues : une fois le jour arrivé, seules les
+    activités réellement faites doivent compter.
+    """
+    stale = await db_mod.daily_metrics_col.distinct(
+        "uid",
+        {
+            "org_id": org_id,
+            "uid": {"$in": uids},
+            "is_projected": True,
+            "date": {"$lte": datetime.now(UTC).date().isoformat()},
+        },
+    )
+    for uid in stale:
+        await recompute_pmc(org_id, uid)

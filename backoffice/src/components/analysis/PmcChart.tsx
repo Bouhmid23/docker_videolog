@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Group, Paper, Stack, Text } from "@mantine/core";
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
@@ -11,6 +11,7 @@ export interface PmcChartProps {
 export function PmcChart({ items }: PmcChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const plotRef = useRef<uPlot | null>(null);
+  const [hover, setHover] = useState<{ i: number; left: number; flip: boolean } | null>(null);
 
   const data = useMemo<uPlot.AlignedData>(() => {
     const ts: number[] = [];
@@ -60,6 +61,32 @@ export function PmcChart({ items }: PmcChartProps) {
           size: 46,
         },
       ],
+      cursor: { drag: { x: false, y: false } },
+      hooks: {
+        setCursor: [
+          (u) => {
+            const i = u.cursor.idx;
+            const left = u.cursor.left ?? -1;
+            if (i == null || left < 0) return setHover(null);
+            setHover({ i, left: u.over.offsetLeft + left, flip: left > u.over.clientWidth / 2 });
+          },
+        ],
+        // Trait « aujourd'hui » : à droite, ce n'est qu'une estimation.
+        draw: [
+          (u) => {
+            const x = u.valToPos(Date.now() / 1000, "x", true);
+            if (x < u.bbox.left || x > u.bbox.left + u.bbox.width) return;
+            u.ctx.save();
+            u.ctx.strokeStyle = "#fcc419";
+            u.ctx.lineWidth = 2 * devicePixelRatio;
+            u.ctx.beginPath();
+            u.ctx.moveTo(x, u.bbox.top);
+            u.ctx.lineTo(x, u.bbox.top + u.bbox.height);
+            u.ctx.stroke();
+            u.ctx.restore();
+          },
+        ],
+      },
       series: [
         {},
         { label: "Forme de fond", stroke: "#18abf8", width: 2.2 },
@@ -93,15 +120,19 @@ export function PmcChart({ items }: PmcChartProps) {
       <Group gap="md">
         <Group gap={6}>
           <div style={{ width: 12, height: 3, backgroundColor: "#18abf8", borderRadius: 2 }} />
-          <Text size="xs" c="dimmed">Forme de fond (42j)</Text>
+          <Text size="xs" c="dimmed">Niveau</Text>
         </Group>
         <Group gap={6}>
           <div style={{ width: 12, height: 3, backgroundColor: "#ff922b", borderRadius: 2 }} />
-          <Text size="xs" c="dimmed">Fatigue récente (7j)</Text>
+          <Text size="xs" c="dimmed">Fatigue</Text>
         </Group>
         <Group gap={6}>
           <div style={{ width: 12, height: 3, backgroundColor: "#3ddc97", borderRadius: 2 }} />
-          <Text size="xs" c="dimmed">Fraîcheur (équilibre)</Text>
+          <Text size="xs" c="dimmed">Fraîcheur</Text>
+        </Group>
+        <Group gap={6}>
+          <div style={{ width: 3, height: 12, backgroundColor: "#fcc419", borderRadius: 2 }} />
+          <Text size="xs" c="dimmed">Aujourd&apos;hui (après : estimation)</Text>
         </Group>
       </Group>
 
@@ -111,7 +142,34 @@ export function PmcChart({ items }: PmcChartProps) {
         radius="md"
         style={{ backgroundColor: "#10141a", overflow: "hidden" }}
       >
-        <div ref={containerRef} style={{ width: "100%" }} />
+        <div style={{ position: "relative" }}>
+          <div ref={containerRef} style={{ width: "100%" }} />
+          {hover && items[hover.i] && (
+            <Paper
+              withBorder
+              shadow="md"
+              px="xs"
+              py={4}
+              radius="sm"
+              style={{
+                position: "absolute",
+                top: 8,
+                left: hover.left,
+                transform: hover.flip ? "translateX(calc(-100% - 10px))" : "translateX(10px)",
+                pointerEvents: "none",
+                whiteSpace: "nowrap",
+                zIndex: 5,
+              }}
+            >
+              <Text size="xs" fw={700}>
+                {new Date(`${items[hover.i].date}T00:00:00`).toLocaleDateString("fr-FR", { day: "numeric", month: "long" })}
+              </Text>
+              <Text size="xs" c="#18abf8">Niveau : {Math.round(items[hover.i].ctl)}</Text>
+              <Text size="xs" c="#ff922b">Fatigue : {Math.round(items[hover.i].atl)}</Text>
+              <Text size="xs" c="#3ddc97">Fraîcheur : {Math.round(items[hover.i].tsb)}</Text>
+            </Paper>
+          )}
+        </div>
       </Paper>
     </Stack>
   );

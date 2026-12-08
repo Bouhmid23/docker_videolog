@@ -175,6 +175,8 @@ export interface AthleteKpiRow {
   tss_28d: number;
   activities_count_7d: number;
   compliance_pct_28d: number;
+  planned_total_28d?: number;
+  planned_done_28d?: number;
   latest_wellness?: {
     date: string;
     sleep_h?: number | null;
@@ -205,6 +207,7 @@ export interface NotificationItem {
 
 export interface AthleteReport {
   uid: string;
+  by_sport?: { sport: string; count: number; duration_s: number; distance_km: number; tss: number }[];
   athlete_name: string;
   sport?: string | null;
   period: { from: string; to: string; days: number };

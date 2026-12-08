@@ -341,3 +341,21 @@ async def test_lobby_returns_personalized_participant_thresholds(client, mock_cl
     assert thr_map["ath-hr-1"]["ftp_w"] == 290
     assert thr_map["ath-hr-2"]["hr_max"] == 194
     assert thr_map["ath-hr-2"]["hr_rest"] == 50
+
+
+@pytest.mark.asyncio
+async def test_past_estimate_is_recomputed_from_real_activities():
+    """Une séance prévue mais non faite ne compte plus une fois le jour passé."""
+    from datetime import UTC, datetime, timedelta
+
+    import db as db_mod
+    from services.pmc import refresh_stale_pmc
+
+    yesterday = (datetime.now(UTC).date() - timedelta(days=1)).isoformat()
+    await db_mod.daily_metrics_col.insert_one(
+        {"org_id": "o-stale", "uid": "u-stale", "date": yesterday, "tss": 100.0, "ctl": 50.0, "atl": 80.0,
+         "tsb": -30.0, "is_projected": True}
+    )
+    await refresh_stale_pmc("o-stale", ["u-stale"])
+    row = await db_mod.daily_metrics_col.find_one({"org_id": "o-stale", "uid": "u-stale", "date": yesterday})
+    assert row["tss"] == 0 and row["atl"] == 0 and row["is_projected"] is False

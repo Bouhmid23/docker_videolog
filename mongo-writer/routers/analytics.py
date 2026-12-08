@@ -10,7 +10,7 @@ from fastapi.responses import Response
 from auth_firebase import OrgContext, require_org_role
 import db as db_mod
 from models import WellnessEntryIn
-from services.pmc import recompute_pmc
+from services.pmc import recompute_pmc, refresh_stale_pmc
 from services.report_pdf import render_athlete_report_pdf
 
 router = APIRouter(prefix="/v1/orgs/{org_id}", tags=["analytics"])
@@ -69,6 +69,7 @@ async def get_pmc(
         (today + timedelta(days=28)).isoformat() if include_projected else today.isoformat()
     )
 
+    await refresh_stale_pmc(org_id, [target_uid])
     docs = (
         await db_mod.daily_metrics_col.find(
             {
@@ -260,6 +261,7 @@ async def coach_overview(
     # Requêtes batch (anti N+1) : 4 requêtes au lieu de 4 * N
     latest_pmc_by_uid: dict[str, dict[str, Any]] = {}
     trend_by_uid: dict[str, list[float]] = {}
+    await refresh_stale_pmc(org_id, uids)
     month_ago_iso = (today - timedelta(days=30)).isoformat()
     async for pmc in db_mod.daily_metrics_col.find(
         {"org_id": org_id, "uid": {"$in": uids}, "date": {"$gte": month_ago_iso, "$lte": today_iso}},
@@ -427,6 +429,7 @@ async def get_athletes_kpis(
 
     # Requêtes batch (anti N+1) : 4 requêtes au lieu de 5 * N
     latest_pmc_by_uid: dict[str, dict[str, Any]] = {}
+    await refresh_stale_pmc(org_id, target_uids)
     async for pmc in db_mod.daily_metrics_col.find(
         {"org_id": org_id, "uid": {"$in": target_uids}, "date": {"$lte": today_iso}},
         {"_id": 0},
@@ -503,6 +506,8 @@ async def get_athletes_kpis(
                 "tss_28d": round(tss_28d_by_uid.get(uid, 0.0), 1),
                 "activities_count_7d": acts_7d_by_uid.get(uid, 0),
                 "compliance_pct_28d": compliance_pct,
+                "planned_total_28d": planned_total,
+                "planned_done_28d": planned_done,
                 "latest_wellness": latest_well_by_uid.get(uid),
             }
         )
@@ -591,6 +596,7 @@ async def _compute_athlete_report(
         for b in sorted(sport_buckets.values(), key=lambda x: x["duration_s"], reverse=True)
     ]
 
+    await refresh_stale_pmc(org_id, [target_uid])
     pmc_docs = (
         await db_mod.daily_metrics_col.find(
             {"org_id": org_id, "uid": target_uid, "date": {"$gte": from_iso, "$lte": to_iso}},
