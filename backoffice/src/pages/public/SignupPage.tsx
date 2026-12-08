@@ -20,7 +20,9 @@ import {
   signInWithPopup,
 } from "firebase/auth";
 import { Link, useNavigate } from "react-router-dom";
+import { PasswordRules } from "../../components/ui/PasswordRules";
 import { auth, googleProvider } from "../../lib/firebase";
+import { isStrongPassword, WEAK_PASSWORD } from "../../lib/password";
 import { sendVerificationEmail } from "../../lib/verificationEmail";
 
 export function SignupPage() {
@@ -48,8 +50,8 @@ export function SignupPage() {
     e.preventDefault();
     setError(null);
     if (!validateChecks()) return;
-    if (password.length < 12) {
-      setError("Le mot de passe doit contenir au moins 12 caractères.");
+    if (!isStrongPassword(password)) {
+      setError(WEAK_PASSWORD);
       return;
     }
 
@@ -136,11 +138,12 @@ export function SignupPage() {
                 onChange={(e) => setEmail(e.currentTarget.value)}
               />
               <PasswordInput
-                label="Mot de passe (12 caractères min.)"
+                label="Mot de passe"
                 required
                 value={password}
                 onChange={(e) => setPassword(e.currentTarget.value)}
               />
+              <PasswordRules password={password} />
               <Button type="submit" fullWidth loading={loading}>
                 Créer mon compte
               </Button>

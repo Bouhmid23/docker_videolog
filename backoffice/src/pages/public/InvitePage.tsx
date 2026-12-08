@@ -25,7 +25,9 @@ import { useNavigate, useParams } from "react-router-dom";
 import { useAuth } from "../../auth/AuthProvider";
 import { ApiError, apiFetch } from "../../lib/api";
 import { ANDROID_APP_URL, ROLE_LABELS } from "../../lib/constants";
+import { PasswordRules } from "../../components/ui/PasswordRules";
 import { auth, googleProvider } from "../../lib/firebase";
+import { isStrongPassword, WEAK_PASSWORD } from "../../lib/password";
 
 interface InvitationPreview {
   org_name: string;
@@ -132,8 +134,8 @@ export function InvitePage() {
       setError("Veuillez accepter les conditions générales d'utilisation.");
       return;
     }
-    if (mode === "register" && password.length < 12) {
-      setError("Le mot de passe doit contenir au moins 12 caractères.");
+    if (mode === "register" && !isStrongPassword(password)) {
+      setError(WEAK_PASSWORD);
       return;
     }
 
@@ -352,15 +354,12 @@ export function InvitePage() {
                     description="Cette invitation est liée à cette adresse."
                   />
                   <PasswordInput
-                    label={
-                      mode === "register"
-                        ? "Mot de passe (12 caractères min.)"
-                        : "Mot de passe"
-                    }
+                    label="Mot de passe"
                     required
                     value={password}
                     onChange={(e) => setPassword(e.currentTarget.value)}
                   />
+                  {mode === "register" && <PasswordRules password={password} />}
                   <Button type="submit" fullWidth loading={submitting}>
                     {mode === "register" ? "Créer mon compte et rejoindre" : "Me connecter et rejoindre"}
                   </Button>

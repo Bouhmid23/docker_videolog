@@ -3,7 +3,9 @@ import { Alert, Anchor, Button, Container, Group, Image, Paper, PasswordInput, S
 import { applyActionCode, confirmPasswordReset } from "firebase/auth";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../auth/AuthProvider";
+import { PasswordRules } from "../../components/ui/PasswordRules";
 import { auth } from "../../lib/firebase";
+import { isStrongPassword } from "../../lib/password";
 
 type Status = "idle" | "loading" | "done" | "invalid" | "error";
 
@@ -18,6 +20,8 @@ export function AuthActionPage() {
   const reset = mode === "resetPassword";
   const supported = (mode === "verifyEmail" || reset) && !!oobCode;
   const [password, setPassword] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const mismatch = confirmation !== "" && confirmation !== password;
 
   const handleConfirm = async () => {
     if (!oobCode) return;
@@ -71,7 +75,7 @@ export function AuthActionPage() {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                handleConfirm();
+                if (isStrongPassword(password) && confirmation === password) handleConfirm();
               }}
             >
               <Stack>
@@ -80,19 +84,26 @@ export function AuthActionPage() {
                 </Title>
                 {status === "error" && (
                   <Alert color="red" variant="light">
-                    Le changement a échoué. Choisissez un mot de passe d'au moins 6 caractères et réessayez.
+                    Le changement a échoué. Réessayez dans un instant.
                   </Alert>
                 )}
                 <PasswordInput
                   label="Nouveau mot de passe"
-                  description="Au moins 6 caractères."
                   required
-                  minLength={6}
                   autoComplete="new-password"
                   value={password}
                   onChange={(e) => setPassword(e.currentTarget.value)}
                 />
-                <Button type="submit" fullWidth loading={status === "loading"}>
+                <PasswordRules password={password} />
+                <PasswordInput
+                  label="Confirmer le mot de passe"
+                  required
+                  autoComplete="new-password"
+                  value={confirmation}
+                  error={mismatch ? "Les deux mots de passe sont différents." : undefined}
+                  onChange={(e) => setConfirmation(e.currentTarget.value)}
+                />
+                <Button type="submit" fullWidth loading={status === "loading"} disabled={!isStrongPassword(password) || confirmation !== password}>
                   Enregistrer
                 </Button>
               </Stack>
