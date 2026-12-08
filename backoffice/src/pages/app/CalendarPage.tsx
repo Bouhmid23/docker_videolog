@@ -1332,8 +1332,8 @@ export function CalendarPage() {
                     {looseActivities.some((a) => a.uid === detail.uid) && (
                       <Group align="flex-end" gap="xs" wrap="nowrap">
                         <Select
-                          label="Relier à une sortie"
-                          placeholder="Choisir une sortie reçue"
+                          label="Elle a été faite un autre jour ?"
+                          placeholder="Choisir l'entraînement enregistré"
                           style={{ flex: 1 }}
                           value={linkActivityId}
                           onChange={setLinkActivityId}

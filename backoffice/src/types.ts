@@ -611,7 +611,7 @@ export interface TrainingPlan {
   id: string;
   org_id: string;
   name: string;
-  sport: string;
+  sport?: string | null;
   weeks: number;
   description?: string | null;
   items: TrainingPlanItem[];

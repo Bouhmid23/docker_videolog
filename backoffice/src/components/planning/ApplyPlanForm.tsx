@@ -13,6 +13,9 @@ const shift = (day: string, n: number) => {
   d.setDate(d.getDate() + n);
   return iso(d);
 };
+/* Les jours d'un plan sont des jours de semaine : il commence toujours un lundi */
+const mondayOf = (day: string) => shift(day, -((new Date(`${day}T12:00:00`).getDay() + 6) % 7));
+const nextMonday = () => shift(mondayOf(iso(new Date())), 7);
 const label = (day: string) =>
   new Date(`${day}T12:00:00`).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
 const memberName = (m: OrgMember) => `${m.first_name ?? ""} ${m.last_name ?? ""}`.trim() || m.email || m.uid;
@@ -25,7 +28,7 @@ const listNames = (names: string[]) => {
 export function ApplyPlanForm({ orgId, plan, onClose }: { orgId: string; plan: TrainingPlan; onClose: () => void }) {
   const queryClient = useQueryClient();
   const [who, setWho] = useState<string | null>(null);
-  const [start, setStart] = useState(() => iso(new Date()));
+  const [start, setStart] = useState(nextMonday);
 
   const { data: membersData } = useQuery<{ members: OrgMember[] }>({
     queryKey: ["members", orgId, "athlete"],
@@ -94,7 +97,13 @@ export function ApplyPlanForm({ orgId, plan, onClose }: { orgId: string; plan: T
           { group: "Sportifs", items: athletes.map((m) => ({ value: `a:${m.uid}`, label: memberName(m) })) },
         ]}
       />
-      <TextInput label="À partir du" type="date" value={start} onChange={(e) => setStart(e.currentTarget.value)} />
+      <TextInput
+        label="Semaine du lundi"
+        title="Le plan commence le lundi de la semaine choisie"
+        type="date"
+        value={start}
+        onChange={(e) => setStart(e.currentTarget.value ? mondayOf(e.currentTarget.value) : "")}
+      />
 
       {!count && (
         <Text size="sm" c="dimmed">
@@ -113,6 +122,11 @@ export function ApplyPlanForm({ orgId, plan, onClose }: { orgId: string; plan: T
           </b>{" "}
           pour <b>{listNames(targets.map(memberName))}</b>
           {targets.length > 1 ? " (chacun)" : ""}, {first === last ? `le ${label(first)}` : `du ${label(first)} au ${label(last)}`}.
+        </Text>
+      )}
+      {targets.length > 0 && first && first < iso(new Date()) && (
+        <Text size="sm" c="orange">
+          Certaines séances seront à des dates déjà passées.
         </Text>
       )}
       {already.length > 0 && (

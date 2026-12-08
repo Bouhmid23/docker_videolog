@@ -283,3 +283,12 @@ async def test_calendar_group_filter(client, mock_claims):
     r = await client.get(f"{url}&group_id=grp-p2")
     assert [p["uid"] for p in r.json()["planned_workouts"]] == ["ath-hors"]
 
+
+
+@pytest.mark.asyncio
+async def test_plan_without_sport(client, mock_claims):
+    await _seed_club()
+    mock_claims["uid"] = "coach-p2"
+    r = await client.post("/v1/orgs/org-p2/plans", json={"name": "Libre", "weeks": 1, "items": []})
+    assert r.status_code == 201
+    assert r.json()["plan"]["sport"] is None

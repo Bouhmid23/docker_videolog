@@ -21,6 +21,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Layers, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { useAuth } from "../../auth/AuthProvider";
 import { ApplyPlanForm } from "../../components/planning/ApplyPlanForm";
+import { PlanWeekEditor, type PlanDraftItem } from "../../components/planning/PlanWeekEditor";
 import { apiFetch } from "../../lib/api";
 import { SPORTS, formatSportLabel } from "../../lib/constants";
 import type { TrainingPlan, WorkoutTemplate } from "../../types";
@@ -38,13 +39,9 @@ export function TrainingPlansPage() {
   const [applyPlanId, setApplyPlanId] = useState<string | null>(null);
 
   const [planName, setPlanName] = useState("");
-  const [planSport, setPlanSport] = useState("cyclisme");
-  const [planWeeks, setPlanWeeks] = useState<number>(2);
-  const [selectedTplId, setSelectedTplId] = useState<string | null>(null);
-  const [dayOffset, setDayOffset] = useState<number>(0);
-  const [itemsDraft, setItemsDraft] = useState<
-    Array<{ day_offset: number; template_id?: string | null; title: string; sport: string; steps: unknown[] }>
-  >([]);
+  const [planSport, setPlanSport] = useState<string | null>(null);
+  const [planWeeks, setPlanWeeks] = useState<number>(1);
+  const [itemsDraft, setItemsDraft] = useState<PlanDraftItem[]>([]);
 
   const { data: plansData } = useQuery<{ items: TrainingPlan[] }>({
     queryKey: ["training-plans", orgId],
@@ -62,10 +59,8 @@ export function TrainingPlansPage() {
   const handleOpenCreate = () => {
     setEditingPlanId(null);
     setPlanName("");
-    setPlanSport("cyclisme");
-    setPlanWeeks(2);
-    setSelectedTplId(null);
-    setDayOffset(0);
+    setPlanSport(null);
+    setPlanWeeks(1);
     setItemsDraft([]);
     openModal();
   };
@@ -73,16 +68,15 @@ export function TrainingPlansPage() {
   const handleOpenEdit = (plan: TrainingPlan) => {
     setEditingPlanId(plan.id);
     setPlanName(plan.name);
-    setPlanSport(plan.sport);
+    setPlanSport(plan.sport ?? null);
     setPlanWeeks(plan.weeks);
-    setSelectedTplId(null);
-    setDayOffset(0);
     setItemsDraft(
       plan.items.map((it) => ({
         day_offset: it.day_offset,
         template_id: it.template_id ?? null,
         title: it.title,
         sport: it.sport,
+        description: it.description ?? null,
         steps: it.steps,
       }))
     );
@@ -185,7 +179,7 @@ export function TrainingPlansPage() {
                   )}
                 </Group>
                 <Group gap="xs">
-                  <Badge size="xs" color="cyan">{formatSportLabel(p.sport)}</Badge>
+                  {p.sport && <Badge size="xs" color="cyan">{formatSportLabel(p.sport)}</Badge>}
                   <Badge size="xs" variant="outline">{p.weeks} semaine(s)</Badge>
                   <Badge size="xs" variant="outline" color="gray">
                     {p.items.length} séance(s)
@@ -223,75 +217,24 @@ export function TrainingPlansPage() {
             />
             <Select
               label="Sport"
+              placeholder="Facultatif"
               searchable
+              clearable
               value={planSport}
-              onChange={(v) => v && setPlanSport(v)}
+              onChange={setPlanSport}
               data={SPORTS}
             />
             <NumberInput
               label="Semaines"
-              min={1}
+              min={itemsDraft.length ? Math.floor(Math.max(...itemsDraft.map((it) => it.day_offset)) / 7) + 1 : 1}
               max={52}
+              clampBehavior="strict"
               value={planWeeks}
-              onChange={(v) => setPlanWeeks(Number(v || 1))}
+              onChange={(v) => typeof v === "number" && v >= 1 && setPlanWeeks(v)}
             />
           </Group>
 
-          <Group align="flex-end">
-            <Select
-              label="Ajouter une séance depuis la bibliothèque"
-              style={{ flex: 1 }}
-              value={selectedTplId}
-              onChange={setSelectedTplId}
-              data={templates.map((t) => ({ value: t.id, label: t.name }))}
-            />
-            <NumberInput
-              label="Jour (J+)"
-              min={0}
-              max={364}
-              style={{ width: 90 }}
-              value={dayOffset}
-              onChange={(v) => setDayOffset(Number(v || 0))}
-            />
-            <Button
-              variant="light"
-              disabled={!selectedTplId}
-              onClick={() => {
-                const tpl = templates.find((t) => t.id === selectedTplId);
-                if (!tpl) return;
-                setItemsDraft((prev) => [
-                  ...prev,
-                  {
-                    day_offset: dayOffset,
-                    template_id: tpl.id,
-                    title: tpl.name,
-                    sport: tpl.sport,
-                    steps: tpl.steps,
-                  },
-                ]);
-              }}
-            >
-              Ajouter
-            </Button>
-          </Group>
-
-          <Stack gap={4}>
-            {itemsDraft.map((it, idx) => (
-              <Group key={idx} justify="space-between">
-                <Text size="xs">
-                  J+{it.day_offset} — {it.title}
-                </Text>
-                <ActionIcon aria-label="Retirer cet élément"
-                  size="xs"
-                  color="red"
-                  variant="subtle"
-                  onClick={() => setItemsDraft((prev) => prev.filter((_, i) => i !== idx))}
-                >
-                  <Trash2 size={12} />
-                </ActionIcon>
-              </Group>
-            ))}
-          </Stack>
+          <PlanWeekEditor weeks={planWeeks} items={itemsDraft} templates={templates} onChange={setItemsDraft} />
 
           <Group justify="flex-end" mt="md">
             <Button variant="default" onClick={closeModal}>

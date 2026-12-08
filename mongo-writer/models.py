@@ -495,7 +495,7 @@ class PlanItemIn(BaseModel):
 
 class TrainingPlanIn(BaseModel):
     name: str = Field(min_length=1, max_length=160)
-    sport: SportLiteral = "cyclisme"
+    sport: SportLiteral | None = None
     weeks: int = Field(ge=1, le=52)
     description: str | None = Field(default=None, max_length=2000)
     items: list[PlanItemIn] = Field(default_factory=list, max_length=400)
