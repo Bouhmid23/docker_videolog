@@ -30,7 +30,8 @@ test("engo : contrat des messages (texte, picto, chrono) et validations", () => 
   const ch = buildChronoMessage("c", "start", "down", 90000);
   assert.equal(ch.mode, "down");
   assert.equal(ch.valueMs, 90000);
-  assert.equal(buildChronoMessage("c", "start", "up", 1e9).valueMs, ENGO_CHRONO_MAX_MS);
+  assert.equal(buildChronoMessage("c", "start", "up", 60000).valueMs, 0);
+  assert.equal(buildChronoMessage("c", "start", "down", 1e9).valueMs, ENGO_CHRONO_MAX_MS);
   assert.equal(buildChronoMessage("c", "pause").mode, undefined);
   assert.throws(() => buildChronoMessage("c", "start", "tout" as never, 1000));
   assert.throws(() => buildChronoMessage("c", "saut" as never));
@@ -69,14 +70,14 @@ test("engo : chrono du coach (décompte, compte, pause, reprise, fin)", () => {
   assert.equal(c.state, "done");
   c.start("up", 5000);
   now += 3000;
-  assert.equal(c.value(), 8000);
+  assert.equal(c.value(), 3000);   // le compte part toujours de 0
   assert.equal(c.state, "running");
   c.stop();
   assert.equal(c.state, "stopped");
   assert.equal(c.value(), 0);
   c.start("down", 0);
   assert.equal(c.state, "done");
-  c.apply({ v: 1, id: "x", type: "chrono", ts: 0, action: "start", mode: "up", valueMs: 1000 });
+  c.apply({ v: 1, id: "x", type: "chrono", ts: 0, action: "start", mode: "down", valueMs: 1000 });
   assert.equal(c.value(), 1000);
 });
 

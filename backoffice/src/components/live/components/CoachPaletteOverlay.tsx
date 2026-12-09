@@ -328,7 +328,7 @@ export function CoachPaletteOverlay({
     let msg: EngoMessage;
     try {
       if (action === "start") {
-        const ms = parseEngoDuration(chronoText);
+        const ms = chronoMode === "up" ? 0 : parseEngoDuration(chronoText);   // le compte part toujours de 0
         if (ms === null) {
           setChronoStatus("Valeur illisible (ex. 01:30)");
           return;
@@ -446,6 +446,8 @@ export function CoachPaletteOverlay({
               type="text"
               value={chronoText}
               maxLength={5}
+              disabled={chronoMode === "up"}
+              title={chronoMode === "up" ? "Le compte part de 00:00" : undefined}
               inputMode="numeric"
               aria-label="Valeur de départ du chrono (mm:ss)"
               onChange={(e) => setChronoText(e.target.value)}

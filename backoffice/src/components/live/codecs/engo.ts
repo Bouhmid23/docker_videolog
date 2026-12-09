@@ -84,7 +84,7 @@ export function buildIconMessage(from: string, name: string): EngoMessage {
   return { v: 1, id: newId(from), type: "icon", icon: name, ttl: ENGO_SHOW_MS, ts: Date.now() };
 }
 
-/** start : mode et valueMs obligatoires ; pause, resume, stop : aucun autre champ. */
+/** start : mode "up" (compte depuis 0, valueMs envoyé à 0) ou "down" (décompte depuis valueMs) ; pause, resume, stop : aucun autre champ. */
 export function buildChronoMessage(
   from: string,
   action: EngoChronoAction,
@@ -98,7 +98,7 @@ export function buildChronoMessage(
   if (action === "start") {
     if (mode !== "up" && mode !== "down") throw new Error("mode de chrono inconnu : " + mode);
     msg.mode = mode;
-    msg.valueMs = clampMs(valueMs ?? 0);
+    msg.valueMs = mode === "up" ? 0 : clampMs(valueMs ?? 0);   // compte : toujours depuis 0, la valeur ne sert qu'au décompte
   }
   return msg;
 }
@@ -159,7 +159,7 @@ export function createEngoChrono(now: () => number = () => Date.now()): EngoChro
     value,
     start(m, valueMs) {
       mode = m;
-      base = clampMs(valueMs);
+      base = m === "up" ? 0 : clampMs(valueMs);
       startedAt = now();
       state = mode === "down" && base === 0 ? "done" : "running";
     },
