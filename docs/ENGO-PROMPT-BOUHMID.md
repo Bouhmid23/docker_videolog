@@ -1,6 +1,6 @@
 # Prompt pour Gemini (Bouhmid) : pictos, chrono du coach et état des lunettes Engo
 
-À coller tel quel dans Gemini, avec le code de l'app mobile `videolog_coach` (au moins `lib/viewmodels/room_viewmodel.dart`, `lib/data/glasses_message.dart`, `lib/core/ble_telemetry_service.dart`, `lib/core/beep_service.dart`) et le fichier `ActiveLook_API.md`. Contrat de référence côté web (dépôt docker_videolog, portail) : ce document et `backoffice/src/components/live/codecs/engo.ts` ; tests du contrat dans `backoffice/tests/engo.test.ts`.
+À coller tel quel dans Gemini, avec le code de l'app mobile `videolog_coach` (au moins `lib/viewmodels/room_viewmodel.dart`, `lib/data/glasses_message.dart`, `lib/core/ble_telemetry_service.dart`, `lib/core/beep_service.dart`) et la doc de l'API ActiveLook (fichier `ActiveLook_API.md`, publique et gratuite : https://raw.githubusercontent.com/ActiveLook/Activelook-API-Documentation/main/ActiveLook_API.md, environ 111 Ko, à coller en entier). Les codes de commande utiles sont déjà recopiés au §3.3 pour vérification. Contrat de référence côté web (dépôt docker_videolog, portail) : ce document et `backoffice/src/components/live/codecs/engo.ts` ; tests du contrat dans `backoffice/tests/engo.test.ts`.
 
 ---
 
@@ -48,7 +48,18 @@ Publier sur le topic LiveKit `engo_status`, `reliable: true`, sans `destinationI
 
 1. Étendre `GlassesMessage` (`lib/data/glasses_message.dart`) : types `icon` et `chrono`, validation stricte comme pour le texte, classes ou enums nommés, sans casser `tryParse` pour le texte.
 2. Un `GlassesChrono` pur (sans BLE ni Flutter) : états `stopped / running / paused / done`, `value(now)`, `start`, `pause`, `resume`, `stop`, avec une horloge injectable pour les tests. Règles : décompte plafonné à 0 puis `done`, compte plafonné à 99:59 et toujours démarré à 0, `start` en décompte à 0 = `done` tout de suite.
-3. `ble_telemetry_service.dart` : affichage d'un picto, affichage et rafraîchissement du chrono, priorité texte/picto sur le chrono, reprise du chrono après un message. Utiliser uniquement les commandes décrites dans `ActiveLook_API.md` (image, animation, layout, texte, Hold / Flush pour un rendu atomique). Ne pas inventer de codes de commande.
+3. `ble_telemetry_service.dart` : affichage d'un picto, affichage et rafraîchissement du chrono, priorité texte/picto sur le chrono, reprise du chrono après un message. Utiliser uniquement les commandes décrites dans `ActiveLook_API.md` ; ne pas inventer de codes. Codes relevés dans cette doc (à revérifier dans le fichier collé, en cas d'écart c'est lui qui fait foi) :
+
+| Commande | Code | Paramètres |
+|---|---|---|
+| `txt` | 0x37 | `s16 x, s16 y, u8 rotation, u8 police, u8 gris, str texte` |
+| `imgDisplay` | 0x42 | `u8 id, s16 x, s16 y` (l'image doit exister dans la configuration active) |
+| `animDisplay` | 0x97 | `u8 handlerId, u8 id, u16 delay (ms entre images), u8 repeat (0xFF = en boucle), s16 x, s16 y` ; `handlerId` choisi par nous, sert à l'arrêter |
+| `layoutDisplay` | 0x62 | `u8 id, str texte` (valeur affichée selon les paramètres du layout) |
+| `cfgSet` | 0xD2 | `str nom (2 à 12 caractères)` : choisit la configuration active (ici `ALooK`) |
+| `cfgList` | 0xD3 | sans paramètre ; renvoie nom, taille, version de chaque configuration |
+
+   Les identifiants d'images, d'animations et de layouts du tableau du §1 et du layout 11 (`chrono_full`) ne valent que si `ALooK` est la configuration active : d'où la vérification du §4 avant tout le reste.
 4. `room_viewmodel.dart` : brancher les nouveaux types sur `_handleGlassesMessage`, et publier `engo_status` (changements, battement de 10 s, entrée dans la room).
 5. Tests dans `test/` (dans le style de `glasses_message_test.dart`) : validation de chaque type (valeurs limites, champs manquants, type inconnu, nom de picto inconnu, JSON de plus de 1 Ko), toute la logique de `GlassesChrono` avec horloge fausse, format `mm:ss`, et le contenu du message `engo_status`.
 
