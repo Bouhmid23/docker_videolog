@@ -1417,10 +1417,18 @@
 
 .vl-room-root .chrono-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   margin-top: 6px;
+}
+
+.vl-room-root .chrono-fields,
+.vl-room-root .chrono-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
 }
 
 .vl-room-root .chrono-row input,
@@ -1441,12 +1449,23 @@
 }
 
 .vl-room-root .chrono-row button {
-  padding: 4px 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
   border: 1px solid #f28c28;
   border-radius: 999px;
   background: rgba(242, 140, 40, 0.22);
   color: inherit;
   cursor: pointer;
+}
+
+.vl-room-root .chrono-row button svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  fill: currentColor;
+  stroke: none;
 }
 
 .vl-room-root .chrono-row button:disabled {

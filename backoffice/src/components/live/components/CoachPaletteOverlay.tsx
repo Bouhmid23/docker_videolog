@@ -29,6 +29,21 @@ const GLASSES_TOPIC = ENGO_MESSAGE_TOPIC;
 const GLASSES_MAX = ENGO_TEXT_MAX;
 const GLASSES_SHOW_MS = ENGO_SHOW_MS;
 type GlassesTab = "text" | "icon" | "chrono";
+const PlayIcon = () => (
+  <svg viewBox="0 0 16 16" aria-hidden="true">
+    <path d="M3.5 1.5v13l11-6.5z" />
+  </svg>
+);
+const PauseIcon = () => (
+  <svg viewBox="0 0 16 16" aria-hidden="true">
+    <path d="M3 1.5h3.5v13H3zM9.5 1.5H13v13H9.5z" />
+  </svg>
+);
+const StopIcon = () => (
+  <svg viewBox="0 0 16 16" aria-hidden="true">
+    <path d="M2.5 2.5h11v11h-11z" />
+  </svg>
+);
 const TAB_LABELS: Array<[GlassesTab, string]> = [
   ["text", "Texte"],
   ["icon", "Pictos"],
@@ -442,45 +457,52 @@ export function CoachPaletteOverlay({
             {formatEngoMs(chronoShown)}
           </div>
           <div className="chrono-row">
-            <input
-              type="text"
-              value={chronoText}
-              maxLength={5}
-              disabled={chronoMode === "up"}
-              title={chronoMode === "up" ? "Le compte part de 00:00" : undefined}
-              inputMode="numeric"
-              aria-label="Valeur de départ du chrono (mm:ss)"
-              onChange={(e) => setChronoText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  sendChrono("start");
-                }
-              }}
-            />
-            <select
-              aria-label="Mode du chrono"
-              value={chronoMode}
-              onChange={(e) => setChronoMode(e.target.value as EngoChronoMode)}
-            >
-              <option value="down">Décompte</option>
-              <option value="up">Compte</option>
-            </select>
-            <button type="button" onClick={() => sendChrono("start")}>
-              Lancer
-            </button>
-            <button
-              type="button"
-              disabled={chrono.state !== "running" && chrono.state !== "paused"}
-              onClick={() => sendChrono(chrono.state === "paused" ? "resume" : "pause")}
-            >
-              {chrono.state === "paused" ? "Reprendre" : "Pause"}
-            </button>
-            <button type="button" disabled={chrono.state === "stopped"} onClick={() => sendChrono("stop")}>
-              Stop
-            </button>
+            <div className="chrono-fields">
+              <input
+                type="text"
+                value={chronoText}
+                maxLength={5}
+                disabled={chronoMode === "up"}
+                title={chronoMode === "up" ? "Le compte part de 00:00" : undefined}
+                inputMode="numeric"
+                aria-label="Valeur de départ du chrono (mm:ss)"
+                onChange={(e) => setChronoText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    sendChrono("start");
+                  }
+                }}
+              />
+              <select
+                aria-label="Mode du chrono"
+                value={chronoMode}
+                onChange={(e) => setChronoMode(e.target.value as EngoChronoMode)}
+              >
+                <option value="down">Décompte</option>
+                <option value="up">Compte</option>
+              </select>
+            </div>
+            <div className="chrono-actions">
+              <button type="button" onClick={() => sendChrono("start")}>
+                <PlayIcon />
+                <span>Lancer</span>
+              </button>
+              <button
+                type="button"
+                disabled={chrono.state !== "running" && chrono.state !== "paused"}
+                onClick={() => sendChrono(chrono.state === "paused" ? "resume" : "pause")}
+              >
+                {chrono.state === "paused" ? <PlayIcon /> : <PauseIcon />}
+                <span>{chrono.state === "paused" ? "Reprendre" : "Pause"}</span>
+              </button>
+              <button type="button" disabled={chrono.state === "stopped"} onClick={() => sendChrono("stop")}>
+                <StopIcon />
+                <span>Stop</span>
+              </button>
+            </div>
           </div>
-          <div className="glasses-status" style={{ marginTop: 6 }}>
+          <div className="glasses-status" style={{ marginTop: 6, textAlign: "center" }}>
             {chrono.state === "done" && !chronoStatus.startsWith("Chrono") ? "Décompte terminé" : chronoStatus}
           </div>
         </div>
