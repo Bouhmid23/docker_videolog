@@ -62,6 +62,6 @@ Autres écarts avec le dépôt, constatés sur le VPS :
 | `engo_message` | web → mobile, ciblé sur le sportif : texte (70 car.), picto (`icon`) et chrono du coach (`chrono` : start/pause/resume/stop) affichés sur ses lunettes Engo | fiable |
 | `engo_status` | mobile → web : `{"v":1,"connected":bool,"ts"}` à chaque changement et toutes les 10 s ; pastille sur le bouton lunettes, masquage avec `?engoGate=1` | fiable |
 
-Contrat Engo détaillé et prompt pour l'app mobile : dépôt Videolog-OnAir, `docs/ENGO.md` §7 et `docs/ENGO-PROMPT-BOUHMID.md` ; côté portail : `backoffice/src/components/live/codecs/engo.ts` et `CoachPaletteOverlay.tsx`. Non essayé sur de vraies lunettes (décembre 2026).
+Contrat Engo et prompt pour l'app mobile : `docs/ENGO-PROMPT-BOUHMID.md` ; code du portail : `backoffice/src/components/live/codecs/engo.ts` et `CoachPaletteOverlay.tsx`. Non essayé sur de vraies lunettes (décembre 2026).
 
 La télémétrie est enregistrée dans MongoDB. La pose l'est aussi depuis décembre 2026 (conservation 30 jours), ce qui permet de rejouer l'avatar à côté de la vidéo.
