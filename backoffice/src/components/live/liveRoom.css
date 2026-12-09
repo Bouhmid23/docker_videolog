@@ -1249,8 +1249,8 @@
 }
 
 .vl-room-root .coach-palette button[aria-pressed="true"] {
-  border-color: #f28c28;
-  background: rgba(242, 140, 40, 0.22);
+  border-color: var(--cyan);
+  background: rgba(24, 171, 248, 0.22);
 }
 
 .vl-room-root .coach-palette img,
@@ -1306,9 +1306,9 @@
 
 .vl-room-root .glasses-row button {
   padding: 4px 12px;
-  border: 1px solid #f28c28;
+  border: 1px solid var(--cyan);
   border-radius: 999px;
-  background: rgba(242, 140, 40, 0.22);
+  background: rgba(24, 171, 248, 0.22);
   color: inherit;
   cursor: pointer;
 }
@@ -1362,8 +1362,8 @@
 }
 
 .vl-room-root .glasses-tabs button[aria-selected="true"] {
-  border-color: #f28c28;
-  background: rgba(242, 140, 40, 0.22);
+  border-color: var(--cyan);
+  background: rgba(24, 171, 248, 0.22);
 }
 
 .vl-room-root .glasses-panel [hidden] {
@@ -1412,7 +1412,7 @@
 }
 
 .vl-room-root .glasses-chrono-time[data-state="done"] {
-  color: #f28c28;
+  color: var(--cyan);
 }
 
 .vl-room-root .chrono-row {
@@ -1453,9 +1453,9 @@
   align-items: center;
   gap: 5px;
   padding: 4px 10px;
-  border: 1px solid #f28c28;
+  border: 1px solid var(--cyan);
   border-radius: 999px;
-  background: rgba(242, 140, 40, 0.22);
+  background: rgba(24, 171, 248, 0.22);
   color: inherit;
   cursor: pointer;
 }
