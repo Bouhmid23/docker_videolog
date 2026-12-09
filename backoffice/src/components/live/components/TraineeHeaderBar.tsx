@@ -30,7 +30,6 @@ const NET_DEFS: NetTileDef[] = [
       v >= 1000 ? `${(v / 1000).toFixed(1)} Mb/s` : `${Math.round(v)} kb/s`,
     min: 0,
     minSpan: 200,
-    color: "#ff7900",
   },
   {
     id: "fps",
