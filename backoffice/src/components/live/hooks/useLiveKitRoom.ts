@@ -11,6 +11,7 @@ import {
 } from "livekit-client";
 import { auth } from "../../../lib/firebase";
 import { parseCoachIa } from "../codecs/coachIaParser";
+import { ENGO_STATUS_TOPIC, parseEngoStatus, setEngoStatus } from "../codecs/engo";
 import { attachConnLog, connLog, connSnap, initConnLogHooks } from "../codecs/connLog";
 import { isSystemParticipant } from "../codecs/sessionSummary";
 import {
@@ -796,6 +797,17 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
         const decodedTxt = new TextDecoder().decode(bytes || payload);
         logData(payload, who, topic, decodedTxt, msg.kind === "state");
         iaListenersRef.current.get(msg.trainee)?.forEach((cb) => cb(msg));
+        return;
+      }
+
+      if (topic === ENGO_STATUS_TOPIC) {
+        const st = parseEngoStatus(bytes || payload);
+        if (!st) {
+          logData(payload, who, topic, "(message engo_status invalide)");
+          return;
+        }
+        logData(payload, who, topic, new TextDecoder().decode(bytes || payload), true);   // battement toutes les 10 s
+        setEngoStatus(who, st.connected);
         return;
       }
 

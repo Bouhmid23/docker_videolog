@@ -1318,6 +1318,142 @@
   cursor: default;
 }
 
+.vl-room-root .coach-palette button[hidden] {
+  display: none;
+}
+
+.vl-room-root .coach-palette button[data-engo] {
+  position: relative;
+}
+
+.vl-room-root .coach-palette button[data-engo]::after {
+  content: "";
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #777;
+}
+
+.vl-room-root .coach-palette button[data-engo="on"]::after {
+  background: #3ecf6e;
+}
+
+.vl-room-root .coach-palette button[data-engo="off"]::after {
+  background: #e5373a;
+}
+
+.vl-room-root .glasses-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.vl-room-root .glasses-tabs button {
+  flex: 1;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.vl-room-root .glasses-tabs button[aria-selected="true"] {
+  border-color: #f28c28;
+  background: rgba(242, 140, 40, 0.22);
+}
+
+.vl-room-root .glasses-panel [hidden] {
+  display: none;
+}
+
+.vl-room-root .glasses-icons {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+
+.vl-room-root .glasses-icons button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 2px;
+  border: 1px solid var(--line, #333);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  color: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.vl-room-root .glasses-icons button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.vl-room-root .glasses-icons .sym {
+  font-size: 20px;
+  line-height: 1.1;
+}
+
+.vl-room-root .glasses-chrono-time {
+  font-size: 26px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  letter-spacing: 1px;
+}
+
+.vl-room-root .glasses-chrono-time[data-state="stopped"] {
+  opacity: 0.45;
+}
+
+.vl-room-root .glasses-chrono-time[data-state="done"] {
+  color: #f28c28;
+}
+
+.vl-room-root .chrono-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.vl-room-root .chrono-row input,
+.vl-room-root .chrono-row select {
+  padding: 4px 6px;
+  border: 1px solid var(--line, #333);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+}
+
+.vl-room-root .chrono-row input {
+  width: 56px;
+  box-sizing: border-box;
+  text-align: center;
+}
+
+.vl-room-root .chrono-row button {
+  padding: 4px 9px;
+  border: 1px solid #f28c28;
+  border-radius: 999px;
+  background: rgba(242, 140, 40, 0.22);
+  color: inherit;
+  cursor: pointer;
+}
+
+.vl-room-root .chrono-row button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 .vl-room-root .video-stage .marker-overlay {
   position: absolute;
   inset: 0;

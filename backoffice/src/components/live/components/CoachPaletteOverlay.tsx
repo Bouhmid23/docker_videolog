@@ -1,5 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Room } from "livekit-client";
+import {
+  ENGO_ICONS,
+  ENGO_MESSAGE_TOPIC,
+  ENGO_SHOW_MS,
+  ENGO_TEXT_MAX,
+  buildChronoMessage,
+  buildIconMessage,
+  buildTextMessage,
+  createEngoChrono,
+  formatEngoMs,
+  getEngoStatus,
+  isEngoGating,
+  onEngoStatus,
+  parseEngoDuration,
+  type EngoChronoAction,
+  type EngoChronoMode,
+  type EngoMessage,
+} from "../codecs/engo";
 
 const TOPIC = "marker";
 const TTL_MS = 5000;
@@ -7,9 +25,15 @@ const FADE_MS = 1000;
 const POP_MS = 180;
 const MAX_BALLS = 5;
 const MIN_INTERVAL_MS = 200;
-const GLASSES_TOPIC = "engo_message";
-const GLASSES_MAX = 70;
-const GLASSES_SHOW_MS = 5000;
+const GLASSES_TOPIC = ENGO_MESSAGE_TOPIC;
+const GLASSES_MAX = ENGO_TEXT_MAX;
+const GLASSES_SHOW_MS = ENGO_SHOW_MS;
+type GlassesTab = "text" | "icon" | "chrono";
+const TAB_LABELS: Array<[GlassesTab, string]> = [
+  ["text", "Texte"],
+  ["icon", "Pictos"],
+  ["chrono", "Chrono"],
+];
 
 const BALL_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">' +
@@ -53,6 +77,14 @@ export function CoachPaletteOverlay({
   const [glassesText, setGlassesText] = useState("");
   const [glassesStatus, setGlassesStatus] = useState("");
   const [cooldownLeft, setCooldownLeft] = useState(0);
+  const [tab, setTab] = useState<GlassesTab>("text");
+  const [chronoText, setChronoText] = useState("01:00");
+  const [chronoMode, setChronoMode] = useState<EngoChronoMode>("down");
+  const [chronoStatus, setChronoStatus] = useState("");
+  const [, setChronoTick] = useState(0);
+  const [engoStatus, setEngoStatusState] = useState<boolean | null>(() => getEngoStatus(identity));
+  const gating = useRef(isEngoGating()).current;
+  const chronoRef = useRef(createEngoChrono());
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
@@ -215,79 +247,240 @@ export function CoachPaletteOverlay({
     return () => window.clearInterval(id);
   }, [cooldownLeft]);
 
-  const sendGlasses = () => {
-    const text = glassesText.trim();
-    if (!text || Date.now() < cooldownUntilRef.current) return;
+  // État des lunettes (topic engo_status envoyé par le mobile) : pastille ; bouton masqué si ?engoGate=1 et non connectées.
+  useEffect(() => {
+    const refresh = () => setEngoStatusState(getEngoStatus(identity));
+    refresh();
+    const off = onEngoStatus((id) => {
+      if (id === identity) refresh();
+    });
+    const timer = window.setInterval(refresh, 5000);   // une absence de nouvelles finit par griser / masquer
+    return () => {
+      off();
+      window.clearInterval(timer);
+    };
+  }, [identity]);
+  const glassesHidden = gating && engoStatus !== true;
+  useEffect(() => {
+    if (glassesHidden) setGlassesOpen(false);
+  }, [glassesHidden]);
+
+  // Chrono du coach : copie locale (mêmes règles que le mobile) pour voir où il en est ; la référence reste celle du mobile.
+  const chronoState = chronoRef.current.state;
+  useEffect(() => {
+    if (chronoState === "stopped") return;
+    const id = window.setInterval(() => setChronoTick((n) => n + 1), 250);
+    return () => window.clearInterval(id);
+  }, [chronoState]);
+
+  /** Publie un message pour les lunettes du sportif ; null (et message d'erreur) si la salle n'est pas connectée. */
+  const publishGlasses = (
+    msg: EngoMessage,
+    setOut: (t: string) => void
+  ): Promise<void> | null => {
     const room = roomRef.current;
     if (!room || room.state !== "connected") {
-      setGlassesStatus("Salle non connectée");
-      return;
+      setOut("Salle non connectée");
+      return null;
     }
-    const msg = {
-      v: 1,
-      id: `${room.localParticipant.identity}-${Date.now().toString(36)}`,
-      type: "text",
-      text: text.slice(0, GLASSES_MAX),
-      ttl: GLASSES_SHOW_MS,
-      ts: Date.now(),
-    };
     const json = JSON.stringify(msg);
     const bytes = new TextEncoder().encode(json);
     onSent(bytes, json, GLASSES_TOPIC);
-    room.localParticipant
+    return room.localParticipant
       .publishData(bytes, {
         reliable: true,
         topic: GLASSES_TOPIC,
         destinationIdentities: [identity],
       })
-      .then(() => {
-        setGlassesText("");
-        cooldownUntilRef.current = Date.now() + GLASSES_SHOW_MS;
-        const left = Math.ceil(GLASSES_SHOW_MS / 1000);
-        setCooldownLeft(left);
-        setGlassesStatus(`Affiché sur les lunettes : ${left} s`);
-      })
       .catch((err) => {
-        setGlassesStatus("Échec de l'envoi");
+        setOut("Échec de l'envoi");
         console.warn("[engo_message] envoi impossible :", err);
+        throw err;
       });
   };
+  const fromId = () => roomRef.current?.localParticipant?.identity || "coach";
+  const startCooldown = () => {
+    cooldownUntilRef.current = Date.now() + GLASSES_SHOW_MS;
+    const left = Math.ceil(GLASSES_SHOW_MS / 1000);
+    setCooldownLeft(left);
+    setGlassesStatus(`Affiché sur les lunettes : ${left} s`);
+  };
+
+  const sendGlasses = () => {
+    const text = glassesText.trim();
+    if (!text || Date.now() < cooldownUntilRef.current) return;
+    publishGlasses(buildTextMessage(fromId(), text), setGlassesStatus)
+      ?.then(() => {
+        setGlassesText("");
+        startCooldown();
+      })
+      .catch(() => {});
+  };
+
+  const sendIcon = (name: string) => {
+    if (Date.now() < cooldownUntilRef.current) return;
+    publishGlasses(buildIconMessage(fromId(), name), setGlassesStatus)
+      ?.then(startCooldown)
+      .catch(() => {});
+  };
+
+  const sendChrono = (action: EngoChronoAction) => {
+    let msg: EngoMessage;
+    try {
+      if (action === "start") {
+        const ms = parseEngoDuration(chronoText);
+        if (ms === null) {
+          setChronoStatus("Valeur illisible (ex. 01:30)");
+          return;
+        }
+        msg = buildChronoMessage(fromId(), "start", chronoMode, ms);
+      } else {
+        msg = buildChronoMessage(fromId(), action);
+      }
+    } catch (e) {
+      setChronoStatus(String((e as Error).message || e));
+      return;
+    }
+    publishGlasses(msg, setChronoStatus)
+      ?.then(() => {
+        chronoRef.current.apply(msg);
+        setChronoTick((n) => n + 1);
+        setChronoStatus(
+          { start: "Chrono lancé sur les lunettes", pause: "En pause", resume: "Reprise", stop: "Chrono arrêté" }[
+            action
+          ]
+        );
+      })
+      .catch(() => {});
+  };
+
+  const chrono = chronoRef.current;
+  const chronoShown = chrono.state === "stopped" ? 0 : chrono.value();
+  const cooling = cooldownLeft > 0;
+  const engoTitle =
+    "Lunettes : texte, pictos et chrono affichés sur les lunettes du sportif" +
+    (engoStatus === true ? " (connectées)" : engoStatus === false ? " (non connectées)" : " (état inconnu)");
 
   return (
     <>
       <canvas ref={canvasRef} className="marker-overlay" />
 
       <div className="glasses-panel" hidden={!glassesOpen}>
-        <textarea
-          ref={taRef}
-          maxLength={GLASSES_MAX}
-          rows={3}
-          placeholder="Message pour les lunettes…"
-          aria-label="Message pour les lunettes"
-          value={glassesText}
-          onChange={(e) => {
-            setGlassesText(e.target.value);
-            if (Date.now() >= cooldownUntilRef.current) setGlassesStatus("");
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              sendGlasses();
-            }
-          }}
-        />
-        <div className="glasses-row">
-          <span>
-            {glassesText.length}/{GLASSES_MAX}
-          </span>
-          <span className="glasses-status">{glassesStatus}</span>
-          <button
-            type="button"
-            disabled={!glassesText.trim() || cooldownLeft > 0}
-            onClick={sendGlasses}
-          >
-            Envoyer
-          </button>
+        <div className="glasses-tabs" role="tablist">
+          {TAB_LABELS.map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              data-tab={key}
+              aria-selected={tab === key}
+              onClick={(e) => {
+                e.stopPropagation();
+                setTab(key);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div hidden={tab !== "text"}>
+          <textarea
+            ref={taRef}
+            maxLength={GLASSES_MAX}
+            rows={3}
+            placeholder="Message pour les lunettes…"
+            aria-label="Message pour les lunettes"
+            value={glassesText}
+            onChange={(e) => {
+              setGlassesText(e.target.value);
+              if (Date.now() >= cooldownUntilRef.current) setGlassesStatus("");
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                sendGlasses();
+              }
+            }}
+          />
+          <div className="glasses-row">
+            <span>
+              {glassesText.length}/{GLASSES_MAX}
+            </span>
+            <span className="glasses-status">{glassesStatus}</span>
+            <button type="button" disabled={!glassesText.trim() || cooling} onClick={sendGlasses}>
+              Envoyer
+            </button>
+          </div>
+        </div>
+
+        <div hidden={tab !== "icon"}>
+          <div className="glasses-icons">
+            {ENGO_ICONS.map((ic) => (
+              <button
+                key={ic.name}
+                type="button"
+                data-icon={ic.name}
+                title={ic.label}
+                disabled={cooling}
+                onClick={() => sendIcon(ic.name)}
+              >
+                <span className="sym" aria-hidden="true">
+                  {ic.symbol}
+                </span>
+                <span>{ic.label}</span>
+              </button>
+            ))}
+          </div>
+          <div className="glasses-status" style={{ marginTop: 6 }}>
+            {glassesStatus}
+          </div>
+        </div>
+
+        <div hidden={tab !== "chrono"}>
+          <div className="glasses-chrono-time" data-state={chrono.state}>
+            {formatEngoMs(chronoShown)}
+          </div>
+          <div className="chrono-row">
+            <input
+              type="text"
+              value={chronoText}
+              maxLength={5}
+              inputMode="numeric"
+              aria-label="Valeur de départ du chrono (mm:ss)"
+              onChange={(e) => setChronoText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  sendChrono("start");
+                }
+              }}
+            />
+            <select
+              aria-label="Mode du chrono"
+              value={chronoMode}
+              onChange={(e) => setChronoMode(e.target.value as EngoChronoMode)}
+            >
+              <option value="down">Décompte</option>
+              <option value="up">Compte</option>
+            </select>
+            <button type="button" onClick={() => sendChrono("start")}>
+              Lancer
+            </button>
+            <button
+              type="button"
+              disabled={chrono.state !== "running" && chrono.state !== "paused"}
+              onClick={() => sendChrono(chrono.state === "paused" ? "resume" : "pause")}
+            >
+              {chrono.state === "paused" ? "Reprendre" : "Pause"}
+            </button>
+            <button type="button" disabled={chrono.state === "stopped"} onClick={() => sendChrono("stop")}>
+              Stop
+            </button>
+          </div>
+          <div className="glasses-status" style={{ marginTop: 6 }}>
+            {chrono.state === "done" && !chronoStatus.startsWith("Chrono") ? "Décompte terminé" : chronoStatus}
+          </div>
         </div>
       </div>
 
@@ -308,9 +501,11 @@ export function CoachPaletteOverlay({
 
         <button
           type="button"
-          title="Lunettes : envoyer un message texte affiché sur les lunettes du sportif"
+          title={engoTitle}
           aria-label="Lunettes"
           aria-pressed={glassesOpen}
+          hidden={glassesHidden}
+          data-engo={engoStatus === true ? "on" : engoStatus === false ? "off" : "unknown"}
           onClick={(e) => {
             e.stopPropagation();
             const next = !glassesOpen;
@@ -318,7 +513,7 @@ export function CoachPaletteOverlay({
             if (next) {
               setToolBall(false);
               setGlassesStatus("");
-              window.setTimeout(() => taRef.current?.focus(), 0);
+              if (tab === "text") window.setTimeout(() => taRef.current?.focus(), 0);
             }
           }}
         >
