@@ -20,7 +20,6 @@ Enveloppe commune : `{"v":1,"id":"…","type":"…","ts":<ms epoch>}`. `v` doit 
 | `heart` | image 44 `44_heart-beat_40x40` |
 | `fire` | image 39 `39_calories-burned_40x40` |
 | `chrono` | image 40 `40_chrono_40x40` |
-| `success` | animation 4 `4_successfull_x_76_y_112` |
 | `target` | animation 10 `10_overlay_targetReached_1_x_73_y_92` |
 | `end` | animation 11 `11_overlay_sessionEnded_x_85_y_88` |
 

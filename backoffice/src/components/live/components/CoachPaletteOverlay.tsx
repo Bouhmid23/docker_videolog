@@ -16,6 +16,7 @@ import {
   parseEngoDuration,
   type EngoChronoAction,
   type EngoChronoMode,
+  type EngoIcon,
   type EngoMessage,
 } from "../codecs/engo";
 
@@ -29,6 +30,23 @@ const GLASSES_TOPIC = ENGO_MESSAGE_TOPIC;
 const GLASSES_MAX = ENGO_TEXT_MAX;
 const GLASSES_SHOW_MS = ENGO_SHOW_MS;
 type GlassesTab = "text" | "icon" | "chrono";
+/** Visuel ActiveLook du picto : image fixe, l'animation se joue au survol ou au focus. */
+function EngoIconImage({ icon }: { icon: EngoIcon }) {
+  const [playing, setPlaying] = useState(false);
+  const base = `${import.meta.env.BASE_URL}engo/${icon.file}`;
+  return (
+    <span
+      className="sym"
+      data-dim={icon.dim ? "1" : undefined}
+      onMouseEnter={() => setPlaying(true)}
+      onMouseLeave={() => setPlaying(false)}
+      onFocus={() => setPlaying(true)}
+      onBlur={() => setPlaying(false)}
+    >
+      <img src={`${base}.${icon.animated && playing ? "gif" : "png"}`} alt="" draggable={false} />
+    </span>
+  );
+}
 const PlayIcon = () => (
   <svg viewBox="0 0 16 16" aria-hidden="true">
     <path d="M3.5 1.5v13l11-6.5z" />
@@ -440,9 +458,7 @@ export function CoachPaletteOverlay({
                 disabled={cooling}
                 onClick={() => sendIcon(ic.name)}
               >
-                <span className="sym" aria-hidden="true">
-                  {ic.symbol}
-                </span>
+                <EngoIconImage icon={ic} />
                 <span>{ic.label}</span>
               </button>
             ))}

@@ -35,7 +35,7 @@ test("engo : contrat des messages (texte, picto, chrono) et validations", () => 
   assert.equal(buildChronoMessage("c", "pause").mode, undefined);
   assert.throws(() => buildChronoMessage("c", "start", "tout" as never, 1000));
   assert.throws(() => buildChronoMessage("c", "saut" as never));
-  assert.ok(ENGO_ICONS.every((i) => (i.kind === "img" || i.kind === "anim") && Number.isInteger(i.id) && i.symbol));
+  assert.ok(ENGO_ICONS.every((i) => (i.kind === "img" || i.kind === "anim") && Number.isInteger(i.id) && i.file));
   assert.notEqual(buildTextMessage("c", "a").id, buildTextMessage("c", "a").id);
 });
 

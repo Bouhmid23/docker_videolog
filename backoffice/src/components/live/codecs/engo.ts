@@ -24,22 +24,25 @@ export type EngoChronoMode = "up" | "down";
 export interface EngoIcon {
   name: string;
   label: string;
-  /** Emoji affiché seulement sur le web : les lunettes n'affichent que l'ASCII. */
-  symbol: string;
+  /** Visuel ActiveLook affiché sur le bouton web : public/engo/<file>.png (copie des images par défaut des lunettes). */
+  file: string;
+  /** Animation (public/engo/<file>.gif), jouée au survol du bouton. */
+  animated?: boolean;
+  /** Visuel gris sombre sur fond sombre : à éclaircir à l'affichage. */
+  dim?: boolean;
   /** Ressource de la configuration ActiveLook « ALooK » (Activelook-Visual-Assets). */
   kind: "img" | "anim";
   id: number;
 }
 
 export const ENGO_ICONS: EngoIcon[] = [
-  { name: "congrats", label: "Bravo", symbol: "🎉", kind: "img", id: 66 },
-  { name: "pause", label: "Pause", symbol: "⏸️", kind: "img", id: 67 },
-  { name: "heart", label: "Cœur", symbol: "❤️", kind: "img", id: 44 },
-  { name: "fire", label: "On brûle !", symbol: "🔥", kind: "img", id: 39 },
-  { name: "chrono", label: "Chrono", symbol: "⏱️", kind: "img", id: 40 },
-  { name: "success", label: "Réussi", symbol: "✅", kind: "anim", id: 4 },
-  { name: "target", label: "Objectif", symbol: "🎯", kind: "anim", id: 10 },
-  { name: "end", label: "Fin de séance", symbol: "🏁", kind: "anim", id: 11 },
+  { name: "congrats", label: "Bravo", file: "congrats", kind: "img", id: 66 },
+  { name: "pause", label: "Pause", file: "pause", dim: true, kind: "img", id: 67 },
+  { name: "heart", label: "Cœur", file: "heart", dim: true, kind: "img", id: 44 },
+  { name: "fire", label: "On brûle !", file: "fire", dim: true, kind: "img", id: 39 },
+  { name: "chrono", label: "Chrono", file: "chrono", dim: true, kind: "img", id: 40 },
+  { name: "target", label: "Objectif", file: "target", animated: true, kind: "anim", id: 10 },
+  { name: "end", label: "Fin de séance", file: "end", animated: true, kind: "anim", id: 11 },
 ];
 
 export const engoIconByName = (name: string): EngoIcon | null =>

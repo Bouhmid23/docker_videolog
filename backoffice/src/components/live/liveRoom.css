@@ -1396,8 +1396,21 @@
 }
 
 .vl-room-root .glasses-icons .sym {
-  font-size: 20px;
-  line-height: 1.1;
+  display: grid;
+  place-items: center;
+  height: 30px;
+}
+
+.vl-room-root .glasses-icons .sym img {
+  max-width: 34px;
+  max-height: 30px;
+  object-fit: contain;
+  border-radius: 3px;
+  image-rendering: auto;
+}
+
+.vl-room-root .glasses-icons .sym[data-dim] img {
+  filter: brightness(2.2);
 }
 
 .vl-room-root .glasses-chrono-time {
