@@ -1326,12 +1326,6 @@
   position: relative;
 }
 
-/* Le bouton lunettes de la barre garde l'orange ; le reste du panneau et le ballon suivent le bleu de la marque */
-.vl-room-root .coach-palette button[data-engo][aria-pressed="true"] {
-  border-color: #f28c28;
-  background: rgba(242, 140, 40, 0.22);
-}
-
 .vl-room-root .coach-palette button[data-engo]::after {
   content: "";
   position: absolute;
