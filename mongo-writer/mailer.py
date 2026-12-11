@@ -131,6 +131,31 @@ async def send_comment_notification_email(
     return await _send_email(to_email, subject, text_body, html_body)
 
 
+async def send_coach_missing_email(
+    to_email: str,
+    athlete_names: str,
+    session_title: str,
+    session_url: str,
+) -> bool:
+    """Prévient le coach qu'un athlète l'attend dans une session live."""
+    subject = f"Vous êtes attendu sur « {session_title} » — Videolog"
+    text_body = (
+        f"Bonjour,\n\n"
+        f"{athlete_names} a rejoint la session « {session_title} » et vous n'y êtes pas encore.\n\n"
+        f"Rejoindre la session : {session_url}\n"
+    )
+    html_body = render(
+        title="Vous êtes attendu en session",
+        preview=f"{athlete_names} attend sur {session_title}.",
+        content_html=paragraph(
+            f"<strong>{html.escape(athlete_names)}</strong> a rejoint la session "
+            f"<strong>{html.escape(session_title)}</strong> et vous n'y êtes pas encore."
+        ),
+        button=("Rejoindre la session", session_url),
+    )
+    return await _send_email(to_email, subject, text_body, html_body)
+
+
 async def send_join_request_received_email(
     to_email: str,
     org_name: str,

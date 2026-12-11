@@ -488,6 +488,13 @@ services:
       MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?}
       MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?}
       MINIO_PUBLIC_URL: ${MINIO_PUBLIC_URL:?}
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-https://app.videolog.app}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-Videolog <noreply@videolog.app>}
+      SMTP_USE_TLS: ${SMTP_USE_TLS:-false}
     depends_on:
       mongo:
         condition: service_healthy

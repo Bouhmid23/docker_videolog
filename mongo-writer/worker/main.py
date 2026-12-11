@@ -4,9 +4,11 @@ import logging
 import os
 
 from arq.connections import RedisSettings
+from arq.cron import cron
 
 import db as db_mod
 from routers.thresholds import _recalculate_since
+from services.coach_alert import alert_missing_coaches
 from services.live_to_activity import convert_room_to_activities
 from services.pmc import recompute_pmc
 
@@ -58,6 +60,10 @@ async def recompute_athlete_pmc(ctx: dict, org_id: str, uid: str) -> dict:
     return {"org_id": org_id, "uid": uid, "days": len(series)}
 
 
+async def check_missing_coaches(ctx: dict) -> int:
+    return await alert_missing_coaches()
+
+
 async def startup(ctx: dict) -> None:
     await db_mod.ensure_indexes()
     log.info("Arq worker started")
@@ -69,6 +75,7 @@ async def shutdown(ctx: dict) -> None:
 
 class WorkerSettings:
     functions = [finalize_live_session, recalculate_athlete_activities, recompute_athlete_pmc]
+    cron_jobs = [cron(check_missing_coaches, second={0, 30})]
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = RedisSettings.from_dsn(REDIS_URL)
