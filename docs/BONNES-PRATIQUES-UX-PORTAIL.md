@@ -36,6 +36,7 @@ Notées le 4 décembre 2026 après les pages Membres et Fiche athlète. À appli
 - Ce qui ne peut pas être calculé (cœur au repos) est dit explicitement.
 
 ## Calendrier et décisions du coach
+- Depuis le menu, rien n'est présélectionné : un message dit de choisir un sportif ou un groupe. Un lien depuis une fiche ouvre le bon sportif et la bonne semaine.
 - Pas de glisser-déposer caché : on change le jour ou l'heure dans la fenêtre de détail.
 - Un seul bouton « Enregistrer » en bas de la fenêtre : les choix (a eu lieu / n'a pas eu lieu, durée, jour) sont gardés en attente et « Enregistrer » devient cliquable dès qu'on change quelque chose. Après l'enregistrement, tout se ferme.
 - Les options rares (durée, difficulté) sont dans « Options avancées », repliées par défaut, mais restent modifiables après coup.
