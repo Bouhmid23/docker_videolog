@@ -4,6 +4,7 @@ from html import escape as xml_escape
 import json
 import logging
 import math
+import os
 import re
 import secrets
 import time
@@ -25,6 +26,8 @@ from auth_firebase import (
 )
 from core_config import LK_KEY, LK_PUB_URL, LK_SECRET, LK_URL
 import db as db_mod
+from push_fcm import notify_convoy_participants
+from rate_limit import enforce_rate_limit, get_client_ip
 from routers.live_rooms import is_room_joinable
 
 log = logging.getLogger(__name__)
@@ -37,6 +40,13 @@ MAX_CONVOY_DURATION_S = 30 * 86400  # Jusqu'à 30 jours pour un raid multi-étap
 JOIN_RATE_LIMIT_WINDOW_S = 60.0
 JOIN_RATE_LIMIT_MAX_FAILURES = 8
 _join_failures: dict[str, list[float]] = {}
+
+
+def _rate_limit_int(env_name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(env_name, str(default)))
+    except (TypeError, ValueError):
+        return default
 
 DESERT_4X4_CHECKLIST_PRESET: list[dict[str, str]] = [
     {"label": "Plaques de désensablage (x2 min.)", "category": "recovery"},
@@ -561,6 +571,9 @@ async def _remove_livekit_participant(room_name: str, identity: str) -> None:
 @router.get("/convoy/me", include_in_schema=False)
 async def get_convoy_pilot_profile(account: Account = Depends(current_account)):
     """Retourne le profil pilote courant (compatible jeton rapide wk1.* et compte Google Firebase)."""
+    user_doc = account.user_doc
+    if user_doc is None:
+        user_doc = await db_mod.users_col.find_one({"_id": account.uid}, {"fcm_token": 1})
     return {
         "uid": account.uid,
         "username": account.display_name,
@@ -569,6 +582,7 @@ async def get_convoy_pilot_profile(account: Account = Depends(current_account)):
         "vehicle_name": clean_vehicle_name(account.vehicle_name),
         "auth_type": account.auth_provider,
         "is_guest": account.uid.startswith("guest_"),
+        "has_fcm_token": bool((user_doc or {}).get("fcm_token")),
     }
 
 
@@ -578,9 +592,10 @@ async def update_convoy_pilot_profile(
     body: dict[str, Any] = Body(default_factory=dict),
     account: Account = Depends(current_account),
 ):
-    """Met à jour le nom de pilote, la photo de profil et/ou le modèle de véhicule associé à l'utilisateur."""
+    """Met à jour le nom de pilote, la photo de profil, le véhicule et/ou le jeton FCM associé à l'utilisateur."""
     now = datetime.now(UTC)
     updates: dict[str, Any] = {"updated_at": now}
+    unsets: dict[str, Any] = {}
     raw_name = body.get("username") or body.get("display_name")
     if isinstance(raw_name, str) and len(raw_name.strip()) >= 2:
         clean_name = raw_name.strip()[:40]
@@ -590,6 +605,12 @@ async def update_convoy_pilot_profile(
         updates["vehicle_name"] = clean_vehicle_name(body.get("vehicle_name"))
     if "photo_url" in body and isinstance(body.get("photo_url"), str):
         updates["photo_url"] = body["photo_url"].strip()[:500]
+    if "fcm_token" in body:
+        raw_fcm = body.get("fcm_token")
+        if isinstance(raw_fcm, str) and raw_fcm.strip():
+            updates["fcm_token"] = raw_fcm.strip()[:512]
+        else:
+            unsets["fcm_token"] = ""
 
     set_on_insert: dict[str, Any] = {
         "email": account.email,
@@ -600,12 +621,16 @@ async def update_convoy_pilot_profile(
     if "vehicle_name" not in updates:
         set_on_insert["vehicle_name"] = clean_vehicle_name(account.vehicle_name)
 
+    mongo_update: dict[str, Any] = {
+        "$set": updates,
+        "$setOnInsert": set_on_insert,
+    }
+    if unsets:
+        mongo_update["$unset"] = unsets
+
     await db_mod.users_col.update_one(
         {"_id": account.uid},
-        {
-            "$set": updates,
-            "$setOnInsert": set_on_insert,
-        },
+        mongo_update,
         upsert=True,
     )
     saved = await db_mod.users_col.find_one({"_id": account.uid}) or {}
@@ -616,13 +641,23 @@ async def update_convoy_pilot_profile(
         "photo_url": saved.get("photo_url") or account.photo_url,
         "vehicle_name": clean_vehicle_name(saved.get("vehicle_name")),
         "auth_type": saved.get("auth_provider") or account.auth_provider,
+        "has_fcm_token": bool(saved.get("fcm_token")),
     }
 
 
 @router.post("/v1/convoy/auth/google")
 @router.post("/convoy/auth/google", include_in_schema=False)
-async def authenticate_convoy_google(body: dict[str, Any] = Body(default_factory=dict)):
+async def authenticate_convoy_google(
+    request: Request,
+    body: dict[str, Any] = Body(default_factory=dict),
+):
     """Authentifie un utilisateur mobile via Google Sign-In (projet Firebase `waykoo`), stocke sa photo Google et émet un jeton Waykoo 30j."""
+    await enforce_rate_limit(
+        request,
+        "auth_google",
+        get_client_ip(request),
+        _rate_limit_int("RATE_LIMIT_AUTH_PER_MIN", 20),
+    )
     raw_id_token = body.get("id_token") or body.get("firebase_id_token") or body.get("google_id_token")
     claims = await verify_google_or_firebase_id_token(raw_id_token)
 
@@ -691,8 +726,17 @@ async def authenticate_convoy_google(body: dict[str, Any] = Body(default_factory
 
 @router.post("/v1/convoy/auth/guest")
 @router.post("/convoy/auth/guest", include_in_schema=False)
-async def authenticate_convoy_guest(body: dict[str, Any] = Body(default_factory=dict)):
+async def authenticate_convoy_guest(
+    request: Request,
+    body: dict[str, Any] = Body(default_factory=dict),
+):
     """Authentification rapide mobile par simple nom d'utilisateur (+ nom de véhicule optionnel)."""
+    await enforce_rate_limit(
+        request,
+        "auth_guest",
+        get_client_ip(request),
+        _rate_limit_int("RATE_LIMIT_AUTH_PER_MIN", 20),
+    )
     raw_username = body.get("username") or body.get("display_name")
     if not isinstance(raw_username, str) or len(raw_username.strip()) < 2:
         raise HTTPException(
@@ -759,10 +803,17 @@ async def authenticate_convoy_guest(body: dict[str, Any] = Body(default_factory=
 @router.post("/v1/convoy/rooms")
 @router.post("/convoy/rooms", include_in_schema=False)
 async def create_convoy_room(
+    request: Request,
     body: dict[str, Any],
     account: Account = Depends(current_account),
 ):
     """Crée un nouveau salon avec code à 6 caractères, dates de début/fin, tracé prévu et checklist collaborative."""
+    await enforce_rate_limit(
+        request,
+        "rooms_create",
+        account.uid,
+        _rate_limit_int("RATE_LIMIT_ROOMS_PER_MIN", 10),
+    )
     raw_title = body.get("title")
     title = (
         raw_title.strip()[:80]
@@ -898,10 +949,17 @@ async def create_convoy_room(
 @router.post("/v1/convoy/rooms/join")
 @router.post("/convoy/rooms/join", include_in_schema=False)
 async def join_convoy_room_by_code(
+    request: Request,
     body: dict[str, Any],
     account: Account = Depends(current_account),
 ):
     """Rejoint un salon existant soit par son code à 6 caractères (base), soit par un QR Code signé (`wkq1.*`)."""
+    await enforce_rate_limit(
+        request,
+        "rooms_join",
+        f"{account.uid}:{get_client_ip(request)}",
+        _rate_limit_int("RATE_LIMIT_JOIN_PER_MIN", 15),
+    )
     _check_join_rate_limit(account.uid)
 
     raw_qr = body.get("qr_token") or body.get("qr_uri")
@@ -1572,6 +1630,20 @@ async def add_convoy_pinpoint(
         {"room_name": room_doc["room_name"]},
         {"$set": {"pinpoints": pinpoints, "updated_at": now}},
     )
+    if kind == "danger":
+        await notify_convoy_participants(
+            room_doc,
+            exclude_uid=account.uid,
+            title=f"Danger signalé — {account.display_name}",
+            body=label,
+            data={
+                "event": "convoy_pinpoint_danger",
+                "room_name": room_doc["room_name"],
+                "access_code": str(_extract_access_code(room_doc) or ""),
+                "pin_id": new_pin["id"],
+            },
+            high_priority=True,
+        )
     return {
         "room_name": room_doc["room_name"],
         "access_code": room_doc.get("access_code"),
@@ -1814,6 +1886,20 @@ async def trigger_convoy_sos(
             "ts": now_ms,
             "inserted_at": now,
         }
+    )
+    await notify_convoy_participants(
+        room_doc,
+        exclude_uid=account.uid,
+        title=f"SOS — {account.display_name}",
+        body=message,
+        data={
+            "event": "convoy_sos",
+            "room_name": room_name,
+            "access_code": str(_extract_access_code(room_doc) or ""),
+            "alert_type": alert_type.upper(),
+            "uid": account.uid,
+        },
+        high_priority=True,
     )
     return {"room_name": room_name, "uid": account.uid, "active_alert": alert_payload}
 
@@ -2079,6 +2165,18 @@ async def end_convoy_room(
         },
     )
     await _close_livekit_room(room_name, getattr(request.app.state, "redis", None))
+    await notify_convoy_participants(
+        room_doc,
+        exclude_uid=account.uid,
+        title="Convoi terminé",
+        body=f"{account.display_name} a clôturé l'expédition {room_doc.get('title') or room_name}.",
+        data={
+            "event": "convoy_ended",
+            "room_name": room_name,
+            "access_code": str(_extract_access_code(room_doc) or ""),
+        },
+        high_priority=False,
+    )
     return {
         "room_name": room_name,
         "access_code": _extract_access_code(room_doc),

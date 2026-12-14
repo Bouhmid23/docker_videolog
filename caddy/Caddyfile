@@ -15,7 +15,7 @@ api.{$DOMAIN} {
 	import security_headers
 	encode zstd gzip
 
-	@waykoo_api path /health /docs* /openapi.json /token /mobile/* /v1/convoy/* /convoy/* /rooms/* /webhook/livekit
+	@waykoo_api path /health /ready /token /mobile/* /v1/convoy/* /convoy/* /v1/routing/* /routing/* /rooms/* /webhook/livekit
 	handle @waykoo_api {
 		reverse_proxy dashboard-api:8000
 	}

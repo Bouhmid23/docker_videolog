@@ -22,6 +22,7 @@ if str(ROOT) not in sys.path:
 import api as api_mod  # noqa: E402
 import auth_firebase  # noqa: E402
 import db as db_mod  # noqa: E402
+from rate_limit import reset_memory_rate_limits  # noqa: E402
 
 
 @pytest.fixture
@@ -59,9 +60,11 @@ async def client(mock_claims):
 
     api_mod.app.dependency_overrides[auth_firebase.firebase_user] = override_firebase_user
     api_mod.app.state.redis = None
+    reset_memory_rate_limits()
 
     transport = ASGITransport(app=api_mod.app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
 
+    reset_memory_rate_limits()
     api_mod.app.dependency_overrides.clear()

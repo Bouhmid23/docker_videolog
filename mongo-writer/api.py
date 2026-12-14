@@ -2,16 +2,23 @@
 Waykoo Convoy API
 Point d'entrée FastAPI minimaliste 100 % dédié à Waykoo (salons par code unique, LiveKit, GPS/LoRa & enregistrements).
 """
+import asyncio
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+import json
+import logging
+import os
 import time
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.openapi.docs import (
     get_swagger_ui_html,
     get_swagger_ui_oauth2_redirect_html,
 )
+from fastapi.responses import JSONResponse
 import redis.asyncio as aioredis
 
+import db as db_mod
 from core_config import REDIS_URL
 from db import ensure_indexes
 from routers import (
@@ -21,6 +28,40 @@ from routers import (
     recordings,
     routing,
 )
+
+
+class _JsonLogFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        payload = {
+            "ts": datetime.now(UTC).isoformat(),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        if record.exc_info:
+            payload["exc"] = self.formatException(record.exc_info)
+        return json.dumps(payload, ensure_ascii=False)
+
+
+def _configure_logging() -> None:
+    if os.environ.get("LOG_FORMAT", "text").strip().lower() != "json":
+        return
+    root = logging.getLogger()
+    if not root.handlers:
+        handler = logging.StreamHandler()
+        root.addHandler(handler)
+    formatter = _JsonLogFormatter()
+    for handler in root.handlers:
+        handler.setFormatter(formatter)
+
+
+_configure_logging()
+ENABLE_API_DOCS = os.environ.get("ENABLE_API_DOCS", "true").strip().lower() not in {
+    "0",
+    "false",
+    "no",
+    "off",
+}
 
 
 @asynccontextmanager
@@ -34,7 +75,12 @@ async def lifespan(application: FastAPI):
         await redis_client.aclose()
 
 
-app = FastAPI(title="Waykoo Convoy API", docs_url=None, lifespan=lifespan)
+app = FastAPI(
+    title="Waykoo Convoy API",
+    docs_url=None,
+    openapi_url="/openapi.json" if ENABLE_API_DOCS else None,
+    lifespan=lifespan,
+)
 
 app.include_router(convoy_rooms.router)
 app.include_router(live_rooms.router)
@@ -48,18 +94,52 @@ async def health():
     return {"status": "ok", "service": "waykoo-convoy-api", "ts": time.time()}
 
 
-@app.get("/docs", include_in_schema=False)
-async def api_docs():
-    return get_swagger_ui_html(
-        openapi_url="/openapi.json",
-        title=f"{app.title} - Swagger UI",
-        oauth2_redirect_url="/docs/oauth2-redirect",
-    )
+@app.get("/ready", tags=["system"])
+async def ready(request: Request):
+    mongo_status = "error"
+    redis_status = "error"
+
+    try:
+        await asyncio.wait_for(db_mod.mongo.admin.command("ping"), timeout=2.0)
+        mongo_status = "ok"
+    except Exception:
+        mongo_status = "error"
+
+    redis_client = getattr(request.app.state, "redis", None)
+    if redis_client is None:
+        redis_status = "unavailable"
+    else:
+        try:
+            await asyncio.wait_for(redis_client.ping(), timeout=2.0)
+            redis_status = "ok"
+        except Exception:
+            redis_status = "error"
+
+    all_ok = mongo_status == "ok" and redis_status == "ok"
+    payload = {
+        "status": "ready" if all_ok else "degraded",
+        "mongo": mongo_status,
+        "redis": redis_status,
+        "ts": time.time(),
+    }
+    if all_ok:
+        return payload
+    return JSONResponse(status_code=503, content=payload)
 
 
-@app.get("/docs/oauth2-redirect", include_in_schema=False)
-async def api_docs_oauth_redirect():
-    return get_swagger_ui_oauth2_redirect_html()
+if ENABLE_API_DOCS:
+
+    @app.get("/docs", include_in_schema=False)
+    async def api_docs():
+        return get_swagger_ui_html(
+            openapi_url="/openapi.json",
+            title=f"{app.title} - Swagger UI",
+            oauth2_redirect_url="/docs/oauth2-redirect",
+        )
+
+    @app.get("/docs/oauth2-redirect", include_in_schema=False)
+    async def api_docs_oauth_redirect():
+        return get_swagger_ui_oauth2_redirect_html()
 
 
 if __name__ == "__main__":

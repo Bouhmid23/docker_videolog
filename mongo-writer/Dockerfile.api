@@ -5,7 +5,7 @@ WORKDIR /app
 COPY requirements-api.txt .
 RUN pip install --no-cache-dir -r requirements-api.txt
 
-COPY api.py auth_firebase.py core_config.py db.py storage.py ./
+COPY api.py auth_firebase.py core_config.py db.py push_fcm.py rate_limit.py storage.py ./
 COPY routers/ ./routers/
 
-CMD ["python", "-u", "-m", "uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "-c", "python -u -m uvicorn api:app --host 0.0.0.0 --port 8000 --workers ${API_WORKERS:-2} --proxy-headers --forwarded-allow-ips='*'"]

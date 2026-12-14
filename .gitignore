@@ -11,3 +11,5 @@ make-interfaces-feel-better/
 node_modules/
 dist/
 .venv/
+osrm-data/
+backups/

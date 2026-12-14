@@ -32,9 +32,16 @@ async def ensure_indexes() -> None:
         await rooms.create_index("history_participant_uids")
         await rooms.create_index([("updated_at", -1)])
         await col.create_index([("room_name", 1), ("pts_ms", 1)])
+        await col.create_index([("room_name", 1), ("capture_ts", 1)])
         await col.create_index(
             [("room_name", 1), ("participant", 1), ("capture_ts", -1)]
         )
+        try:
+            ttl_s = int(os.environ.get("TELEMETRY_TTL_SECONDS", "0") or "0")
+        except (TypeError, ValueError):
+            ttl_s = 0
+        if ttl_s > 0:
+            await col.create_index([("inserted_at", 1)], expireAfterSeconds=ttl_s)
         await alerts.create_index([("room_name", 1), ("ts", -1)])
     except Exception:
         log.exception("Failed to ensure Waykoo MongoDB indexes")

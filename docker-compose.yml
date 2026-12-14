@@ -70,6 +70,8 @@ services:
       - "${BIND_HOST:-0.0.0.0}:7880:7880"   # signalisation WebSocket
       - "7881:7881"                         # ICE/TCP fallback
       - "7882:7882/udp"                     # média WebRTC UDP
+      - "${LIVEKIT_TURN_UDP_PORT:-3478}:3478/udp"   # TURN UDP (relais 4G/CGNAT)
+      - "${LIVEKIT_TURN_TLS_PORT:-5349}:5349"       # TURN/TLS
     environment:
       LIVEKIT_CONFIG: |
         port: 7880
@@ -78,6 +80,12 @@ services:
           udp_port: 7882
           use_external_ip: ${LIVEKIT_USE_EXTERNAL_IP:-false}
           node_ip: "${LIVEKIT_NODE_IP:-}"
+        turn:
+          enabled: ${LIVEKIT_TURN_ENABLED:-false}
+          domain: "${LIVEKIT_TURN_DOMAIN:-turn.waykoo.app}"
+          tls_port: ${LIVEKIT_TURN_TLS_PORT:-5349}
+          udp_port: ${LIVEKIT_TURN_UDP_PORT:-3478}
+          external_tls: true
         redis:
           address: redis:6379
         keys:
@@ -125,7 +133,7 @@ services:
       --appendonly yes
       --save ""
       --maxmemory 256mb
-      --maxmemory-policy noeviction
+      --maxmemory-policy volatile-lru
       --aof-use-rdb-preamble no
     networks:
       - videolog
@@ -391,6 +399,14 @@ services:
       ROUTING_MAX_SNAP_DISTANCE_M: ${ROUTING_MAX_SNAP_DISTANCE_M:-500}
       ROUTING_CACHE_TTL_S: ${ROUTING_CACHE_TTL_S:-3600}
       ROUTING_RATE_LIMIT_PER_MIN: ${ROUTING_RATE_LIMIT_PER_MIN:-30}
+      ENABLE_API_DOCS: ${ENABLE_API_DOCS:-true}
+      API_WORKERS: ${API_WORKERS:-2}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
+      TELEMETRY_TTL_SECONDS: ${TELEMETRY_TTL_SECONDS:-0}
+      RATE_LIMIT_AUTH_PER_MIN: ${RATE_LIMIT_AUTH_PER_MIN:-20}
+      RATE_LIMIT_JOIN_PER_MIN: ${RATE_LIMIT_JOIN_PER_MIN:-15}
+      RATE_LIMIT_ROOMS_PER_MIN: ${RATE_LIMIT_ROOMS_PER_MIN:-10}
+      FCM_ENABLED: ${FCM_ENABLED:-true}
     volumes:
       - ${FIREBASE_SECRETS_DIR:-./secrets}:/run/secrets/firebase:ro
     depends_on:
@@ -398,9 +414,34 @@ services:
         condition: service_healthy
       livekit:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
     networks:
       - videolog
     deploy:
       resources:
         limits:
-          memory: 384m
+          memory: 512m
+
+  # ----------------------------------------------------------
+  # 9. OSRM TUNISIE AUTO-HÉBERGÉ (Profil optionnel: --profile osrm)
+  # ----------------------------------------------------------
+  osrm-tunisia:
+    <<: *base
+    image: ghcr.io/project-osrm/osrm-backend:v5.27.1
+    container_name: vl-osrm-tunisia
+    profiles:
+      - osrm
+    volumes:
+      - ./osrm-data:/data:ro
+    command: ["osrm-routed", "--algorithm", "mld", "/data/tunisia-latest.osrm"]
+    networks:
+      - videolog
+    deploy:
+      resources:
+        limits:
+          memory: 512m
