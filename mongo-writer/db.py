@@ -19,6 +19,7 @@ sess = db.sessions
 alerts = db.alerts
 rooms = db.room_state
 users_col = db.users
+token_revocations = db.token_revocations
 
 
 async def ensure_indexes() -> None:
@@ -43,5 +44,17 @@ async def ensure_indexes() -> None:
         if ttl_s > 0:
             await col.create_index([("inserted_at", 1)], expireAfterSeconds=ttl_s)
         await alerts.create_index([("room_name", 1), ("ts", -1)])
+        try:
+            existing_alert_indexes = await alerts.index_information()
+            for idx_name, idx_meta in existing_alert_indexes.items():
+                if isinstance(idx_meta, dict) and "expireAfterSeconds" in idx_meta:
+                    await alerts.drop_index(idx_name)
+                    log.info(
+                        "Dropped legacy TTL index '%s' on alerts collection to preserve full convoy history",
+                        idx_name,
+                    )
+        except Exception:
+            log.warning("Could not inspect/drop legacy TTL index on alerts", exc_info=True)
+        await alerts.create_index([("inserted_at", -1)])
     except Exception:
         log.exception("Failed to ensure Waykoo MongoDB indexes")

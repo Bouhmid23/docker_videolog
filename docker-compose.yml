@@ -21,9 +21,9 @@ networks:
 
 volumes:
   mongo_data:
-  minio_data:
+  # minio_data: # [DÉSACTIVÉ] Enregistrement vidéo Egress/MinIO mis de côté
   redis_data:
-  egress_tmp:
+  # egress_tmp: # [DÉSACTIVÉ] Enregistrement vidéo Egress/MinIO mis de côté
   caddy_data:
   caddy_config:
 
@@ -53,7 +53,7 @@ services:
     depends_on:
       - dashboard-api
       - livekit
-      - minio
+      # - minio # [DÉSACTIVÉ] Enregistrement vidéo Egress/MinIO mis de côté
     deploy:
       resources:
         limits:
@@ -100,7 +100,7 @@ services:
           empty_timeout: 30
         webhook:
           urls:
-            - http://egress-webhook:8088/webhook/livekit
+            # - http://egress-webhook:8088/webhook/livekit # [DÉSACTIVÉ] Remplacé par dashboard-api:/webhook/livekit
             - http://dashboard-api:8000/webhook/livekit
           api_key: "${LIVEKIT_API_KEY:?}"
     networks:
@@ -179,132 +179,131 @@ services:
           memory: 512m
 
   # ----------------------------------------------------------
-  # 4. MINIO (Stockage S3 des enregistrements vidéo optionnels)
+  # 4. MINIO & 5. LIVEKIT EGRESS / WEBHOOK — MIS DE CÔTÉ (non pertinents pour Waykoo v1)
+  # Décommenter cette section et les variables MINIO_*/RECORDING_* pour réactiver
+  # l'enregistrement vidéo MP4 des sessions LiveKit.
   # ----------------------------------------------------------
-  minio:
-    <<: *base
-    image: videolog-minio:RELEASE.2025-10-15T17-29-55Z
-    build:
-      context: ./minio-server
-      dockerfile: Dockerfile
-    container_name: vl-minio
-    ports:
-      - "127.0.0.1:9000:9000"
-      - "127.0.0.1:9001:9001"
-    volumes:
-      - minio_data:/data
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?}
-    command: server /data --console-address ":9001"
-    networks:
-      - videolog
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
-    deploy:
-      resources:
-        limits:
-          memory: 512m
-
-  minio-init:
-    build:
-      context: ./minio-init
-      dockerfile: Dockerfile
-    container_name: vl-minio-init
-    restart: "no"
-    depends_on:
-      minio:
-        condition: service_healthy
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?}
-    networks:
-      - videolog
-
-  # ----------------------------------------------------------
-  # 5. LIVEKIT EGRESS & ROOM WEBHOOK
-  # ----------------------------------------------------------
-  egress:
-    <<: *base
-    image: livekit/egress:v1.8.4
-    container_name: vl-egress
-    environment:
-      EGRESS_CONFIG_FILE: /etc/egress.yaml
-      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?}
-      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?}
-    volumes:
-      - ./egress/config.yaml:/etc/egress.yaml:ro
-      - egress_tmp:/tmp/egress
-    deploy:
-      resources:
-        limits:
-          cpus: '4.0'
-    depends_on:
-      livekit:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      minio-init:
-        condition: service_completed_successfully
-    networks:
-      - videolog
-    ipc: host
-    security_opt:
-      - seccomp:unconfined
-    cap_add:
-      - SYS_ADMIN
-    stop_grace_period: 120s
-    healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8080/"]
-      interval: 30s
-      timeout: 5s
-      retries: 10
-      start_period: 60s
-
-  egress-webhook:
-    <<: *base
-    image: ${REGISTRY:-ghcr.io/bouhmid23}/waykoo-egress-webhook:${TAG:-latest}
-    build:
-      context: ./egress
-      dockerfile: Dockerfile.webhook
-    container_name: vl-egress-webhook
-    environment:
-      MONGO_URL: mongodb://${MONGO_APP_USER:?}:${MONGO_APP_PASSWORD:?}@mongo:27017/videolog?authSource=videolog
-      REDIS_URL: redis://redis:6379
-      LIVEKIT_URL: http://livekit:7880
-      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?}
-      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?}
-      STOP_GRACE_DELAY: ${STOP_GRACE_DELAY:-10}
-      RECORD_MIN_PARTICIPANTS: ${RECORD_MIN_PARTICIPANTS:-2}
-      MINIO_ENDPOINT: http://minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?}
-      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?}
-      MINIO_PUBLIC_URL: ${MINIO_PUBLIC_URL:?}
-      RECORDING_MODE: ${RECORDING_MODE:-manual}
-      RECORDING_MAX_DURATION_SECONDS: ${RECORDING_MAX_DURATION_SECONDS:-180}
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8088/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 10s
-    depends_on:
-      mongo:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      livekit:
-        condition: service_healthy
-    networks:
-      - videolog
-    deploy:
-      resources:
-        limits:
-          memory: 256m
+  # minio:
+  #   <<: *base
+  #   image: videolog-minio:RELEASE.2025-10-15T17-29-55Z
+  #   build:
+  #     context: ./minio-server
+  #     dockerfile: Dockerfile
+  #   container_name: vl-minio
+  #   ports:
+  #     - "127.0.0.1:9000:9000"
+  #     - "127.0.0.1:9001:9001"
+  #   volumes:
+  #     - minio_data:/data
+  #   environment:
+  #     MINIO_ROOT_USER: ${MINIO_ROOT_USER:?}
+  #     MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?}
+  #   command: server /data --console-address ":9001"
+  #   networks:
+  #     - videolog
+  #   healthcheck:
+  #     test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+  #     interval: 15s
+  #     timeout: 5s
+  #     retries: 5
+  #     start_period: 10s
+  #   deploy:
+  #     resources:
+  #       limits:
+  #         memory: 512m
+  #
+  # minio-init:
+  #   build:
+  #     context: ./minio-init
+  #     dockerfile: Dockerfile
+  #   container_name: vl-minio-init
+  #   restart: "no"
+  #   depends_on:
+  #     minio:
+  #       condition: service_healthy
+  #   environment:
+  #     MINIO_ROOT_USER: ${MINIO_ROOT_USER:?}
+  #     MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?}
+  #   networks:
+  #     - videolog
+  #
+  # egress:
+  #   <<: *base
+  #   image: livekit/egress:v1.8.4
+  #   container_name: vl-egress
+  #   environment:
+  #     EGRESS_CONFIG_FILE: /etc/egress.yaml
+  #     LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?}
+  #     LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?}
+  #   volumes:
+  #     - ./egress/config.yaml:/etc/egress.yaml:ro
+  #     - egress_tmp:/tmp/egress
+  #   deploy:
+  #     resources:
+  #       limits:
+  #         cpus: '4.0'
+  #   depends_on:
+  #     livekit:
+  #       condition: service_healthy
+  #     redis:
+  #       condition: service_healthy
+  #     minio-init:
+  #       condition: service_completed_successfully
+  #   networks:
+  #     - videolog
+  #   ipc: host
+  #   security_opt:
+  #     - seccomp:unconfined
+  #   cap_add:
+  #     - SYS_ADMIN
+  #   stop_grace_period: 120s
+  #   healthcheck:
+  #     test: ["CMD", "wget", "-qO-", "http://localhost:8080/"]
+  #     interval: 30s
+  #     timeout: 5s
+  #     retries: 10
+  #     start_period: 60s
+  #
+  # egress-webhook:
+  #   <<: *base
+  #   image: ${REGISTRY:-ghcr.io/bouhmid23}/waykoo-egress-webhook:${TAG:-latest}
+  #   build:
+  #     context: ./egress
+  #     dockerfile: Dockerfile.webhook
+  #   container_name: vl-egress-webhook
+  #   environment:
+  #     MONGO_URL: mongodb://${MONGO_APP_USER:?}:${MONGO_APP_PASSWORD:?}@mongo:27017/videolog?authSource=videolog
+  #     REDIS_URL: redis://redis:6379
+  #     LIVEKIT_URL: http://livekit:7880
+  #     LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?}
+  #     LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?}
+  #     STOP_GRACE_DELAY: ${STOP_GRACE_DELAY:-10}
+  #     RECORD_MIN_PARTICIPANTS: ${RECORD_MIN_PARTICIPANTS:-2}
+  #     MINIO_ENDPOINT: http://minio:9000
+  #     MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?}
+  #     MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?}
+  #     MINIO_PUBLIC_URL: ${MINIO_PUBLIC_URL:?}
+  #     RECORDING_MODE: ${RECORDING_MODE:-manual}
+  #     RECORDING_MAX_DURATION_SECONDS: ${RECORDING_MAX_DURATION_SECONDS:-180}
+  #   healthcheck:
+  #     test: ["CMD", "curl", "-f", "http://localhost:8088/health"]
+  #     interval: 30s
+  #     timeout: 10s
+  #     retries: 3
+  #     start_period: 10s
+  #   depends_on:
+  #     mongo:
+  #       condition: service_healthy
+  #     redis:
+  #       condition: service_healthy
+  #     livekit:
+  #       condition: service_healthy
+  #   networks:
+  #     - videolog
+  #   deploy:
+  #     resources:
+  #       limits:
+  #         memory: 256m
 
   # ----------------------------------------------------------
   # 6. WAYKOO TELEMETRY AGENT (Décodage binaire v4 26 octets & Alertes Convoi)
@@ -384,14 +383,15 @@ services:
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?}
       LIVEKIT_PUBLIC_URL: ${LIVEKIT_PUBLIC_URL:?}
-      MINIO_ENDPOINT: http://minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?}
-      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?}
-      MINIO_PUBLIC_URL: ${MINIO_PUBLIC_URL:?}
+      # [DÉSACTIVÉ] Enregistrement vidéo Egress/MinIO mis de côté
+      # MINIO_ENDPOINT: http://minio:9000
+      # MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?}
+      # MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?}
+      # MINIO_PUBLIC_URL: ${MINIO_PUBLIC_URL:?}
       FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
       FIREBASE_SERVICE_ACCOUNT_FILE: /run/secrets/firebase/firebase-service-account.json
-      RECORDING_MODE: ${RECORDING_MODE:-manual}
-      RECORDING_MAX_DURATION_SECONDS: ${RECORDING_MAX_DURATION_SECONDS:-180}
+      # RECORDING_MODE: ${RECORDING_MODE:-manual}
+      # RECORDING_MAX_DURATION_SECONDS: ${RECORDING_MAX_DURATION_SECONDS:-180}
       ROUTING_PROVIDER: ${ROUTING_PROVIDER:-osrm}
       ROUTING_OSRM_BASE_URL: ${ROUTING_OSRM_BASE_URL:-https://router.project-osrm.org}
       ROUTING_ORS_BASE_URL: ${ROUTING_ORS_BASE_URL:-https://api.openrouteservice.org}

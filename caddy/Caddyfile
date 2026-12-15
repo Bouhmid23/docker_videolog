@@ -24,8 +24,9 @@ api.{$DOMAIN} {
 	}
 }
 
-minio.{$DOMAIN} {
-	reverse_proxy minio:9000 {
-		flush_interval -1
-	}
-}
+# [DÉSACTIVÉ] Enregistrement vidéo Egress/MinIO mis de côté
+# minio.{$DOMAIN} {
+# 	reverse_proxy minio:9000 {
+# 		flush_interval -1
+# 	}
+# }

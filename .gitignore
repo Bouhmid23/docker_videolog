@@ -3,6 +3,7 @@ __pycache__/
 .current_egress_id
 .env
 secrets/
+*firebase-service-account*.json
 docs/
 .agents/
 make-interfaces-feel-better/

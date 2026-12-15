@@ -64,6 +64,64 @@ def _b64url_decode(encoded: str) -> bytes:
     return base64.urlsafe_b64decode(encoded + padding)
 
 
+def _uid_hash(uid: str) -> str:
+    return hashlib.sha256(uid.encode("utf-8")).hexdigest()
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+async def get_next_token_version(uid: str) -> int:
+    """Retourne la prochaine version de jeton pour un uid afin d'invalider toute session antérieure."""
+    rev_doc = await db_mod.token_revocations.find_one(
+        {"_id": _uid_hash(uid)},
+        {"min_token_version": 1},
+    )
+    if not rev_doc:
+        return 1
+    return max(1, int(rev_doc.get("min_token_version") or 0) + 1)
+
+
+async def revoke_account_tokens(
+    uid: str,
+    *,
+    raw_token: str | None = None,
+    current_tv: int | None = None,
+) -> None:
+    """Révoque immédiatement les jetons existants d'un compte supprimé."""
+    uid_key = _uid_hash(uid)
+    existing = await db_mod.token_revocations.find_one(
+        {"_id": uid_key},
+        {"min_token_version": 1},
+    ) or {}
+    new_min_tv = max(
+        1,
+        int(existing.get("min_token_version") or 0) + 1,
+        int(current_tv or 0),
+    )
+    now = datetime.now(UTC)
+    update_doc: dict = {
+        "$set": {
+            "min_token_version": new_min_tv,
+            "revoked_before_ts": time.time(),
+            "updated_at": now,
+        }
+    }
+    if isinstance(raw_token, str) and raw_token.strip():
+        update_doc["$push"] = {
+            "revoked_tokens": {
+                "$each": [_token_hash(raw_token.strip())],
+                "$slice": -20,
+            }
+        }
+    await db_mod.token_revocations.update_one(
+        {"_id": uid_key},
+        update_doc,
+        upsert=True,
+    )
+
+
 def issue_waykoo_guest_token(
     uid: str,
     username: str,
@@ -73,6 +131,7 @@ def issue_waykoo_guest_token(
     email: str | None = None,
     photo_url: str | None = None,
     auth_provider: str = "waykoo_guest",
+    token_version: int = 1,
 ) -> str:
     """Émet un jeton signé HMAC-SHA256 pour l'authentification mobile Waykoo (invité ou Google)."""
     now_s = int(time.time())
@@ -83,6 +142,7 @@ def issue_waykoo_guest_token(
         "vehicle_name": vehicle_name or "",
         "email_verified": True,
         "auth_provider": auth_provider,
+        "tv": int(token_version),
         "iat": now_s,
         "exp": now_s + max(300, int(ttl_seconds)),
     }
@@ -370,6 +430,7 @@ async def firebase_user(
 
     waykoo_claims = verify_waykoo_guest_token(credentials.credentials)
     if waykoo_claims is not None:
+        waykoo_claims["_raw_token"] = credentials.credentials
         return waykoo_claims
 
     from firebase_admin import auth
@@ -398,6 +459,7 @@ async def firebase_user(
 
     if not claims.get("uid"):
         raise HTTPException(status_code=401, detail="Firebase token has no user identity.")
+    claims["_raw_token"] = credentials.credentials
     return claims
 
 
@@ -461,6 +523,40 @@ async def current_account(claims: dict = Depends(firebase_user)) -> Account:
     claim_photo = (claims.get("photo_url") or claims.get("picture") or "").strip() or None
 
     user_doc = await db_mod.users_col.find_one({"_id": uid})
+
+    rev_doc = await db_mod.token_revocations.find_one({"_id": _uid_hash(uid)})
+    if rev_doc:
+        raw_token = claims.get("_raw_token")
+        if isinstance(raw_token, str) and raw_token.strip():
+            if _token_hash(raw_token.strip()) in (rev_doc.get("revoked_tokens") or []):
+                raise HTTPException(
+                    status_code=401,
+                    detail="Token has been revoked.",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+        if claims.get("iss") == "waykoo-guest":
+            if int(claims.get("tv") or 0) <= int(rev_doc.get("min_token_version") or 0):
+                raise HTTPException(
+                    status_code=401,
+                    detail="Account session has been revoked.",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+        else:
+            iat = claims.get("iat")
+            revoked_before = float(rev_doc.get("revoked_before_ts") or 0.0)
+            if isinstance(iat, (int, float)) and float(iat) <= revoked_before:
+                raise HTTPException(
+                    status_code=401,
+                    detail="Account session has been revoked.",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            if not isinstance(iat, (int, float)) and user_doc is None:
+                raise HTTPException(
+                    status_code=401,
+                    detail="Account session has been revoked.",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+
     if user_doc:
         now = datetime.now(UTC)
         last_login = user_doc.get("last_login_at")

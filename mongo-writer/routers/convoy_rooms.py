@@ -1,5 +1,6 @@
 """Routes /v1/convoy/* : authentification rapide, salons par code d'accès unique, suivi GPS et bascule LoRa Mesh."""
 from datetime import UTC, datetime, timedelta
+import hashlib
 from html import escape as xml_escape
 import json
 import logging
@@ -12,16 +13,21 @@ from typing import Any
 import uuid
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
+from fastapi.security import HTTPAuthorizationCredentials
 from pymongo import UpdateOne
 
 from auth_firebase import (
     Account,
+    bearer_scheme,
     can_join_room,
     clean_vehicle_name,
     current_account,
+    get_next_token_version,
     issue_waykoo_guest_token,
     issue_waykoo_room_qr_token,
+    revoke_account_tokens,
     verify_google_or_firebase_id_token,
+    verify_waykoo_guest_token,
     verify_waykoo_room_qr_token,
 )
 from core_config import LK_KEY, LK_PUB_URL, LK_SECRET, LK_URL
@@ -376,9 +382,11 @@ def _issue_livekit_jwt(
 ) -> str:
     from livekit import api as lkapi
 
+    normalized_role = (role or "member").strip().lower() or "member"
+    is_observer = normalized_role == "observer"
     metadata = json.dumps(
         {
-            "role": role,
+            "role": normalized_role,
             "mode": "convoy",
             "vehicle_name": vehicle_name or "",
             "access_code": access_code,
@@ -394,7 +402,8 @@ def _issue_livekit_jwt(
             lkapi.VideoGrants(
                 room_join=True,
                 room=room_name,
-                can_publish=True,
+                can_publish=not is_observer,
+                can_publish_data=not is_observer,
                 can_subscribe=True,
             )
         )
@@ -645,6 +654,247 @@ async def update_convoy_pilot_profile(
     }
 
 
+DELETED_PILOT_LABEL = "Pilote supprimé"
+
+
+def _anonymize_uid_list(raw_list: Any, target_uid: str, anon_uid: str) -> tuple[list[str], bool]:
+    if not isinstance(raw_list, list):
+        return [], False
+    changed = False
+    out: list[str] = []
+    for item in raw_list:
+        val = anon_uid if item == target_uid else item
+        if item == target_uid:
+            changed = True
+        if isinstance(val, str) and val not in out:
+            out.append(val)
+    return out, changed
+
+
+def _anonymize_vehicle_map(raw_map: Any, target_uid: str, anon_uid: str) -> tuple[dict[str, Any], bool]:
+    if not isinstance(raw_map, dict) or target_uid not in raw_map:
+        return (dict(raw_map) if isinstance(raw_map, dict) else {}), False
+    new_map: dict[str, Any] = {
+        k: (dict(v) if isinstance(v, dict) else v)
+        for k, v in raw_map.items()
+        if k != target_uid
+    }
+    old_entry = raw_map.get(target_uid)
+    old_dict = old_entry if isinstance(old_entry, dict) else {}
+    new_map[anon_uid] = {
+        "name": DELETED_PILOT_LABEL,
+        "vehicle_name": "",
+        "photo_url": "",
+        "auth_provider": "deleted",
+        "role": old_dict.get("role") or "member",
+        "joined_at": old_dict.get("joined_at"),
+    }
+    return new_map, True
+
+
+async def _anonymize_user_history(uid: str, anon_uid: str, display_name: str) -> int:
+    """Anonymise les données partagées d'un pilote supprimé dans les convois et alertes."""
+    room_query = {
+        "$or": [
+            {"history_participant_uids": uid},
+            {"participant_uids": uid},
+            {"owner_uid": uid},
+            {"ended_by_uid": uid},
+            {f"history_vehicle_map.{uid}": {"$exists": True}},
+            {f"vehicle_map.{uid}": {"$exists": True}},
+            {"pinpoints.created_by_uid": uid},
+            {"checklist.created_by_uid": uid},
+            {"checklist.checked_by.uid": uid},
+            {"alerts_history.participant": uid},
+        ]
+    }
+    cursor = db_mod.rooms.find(room_query)
+    rooms_anonymized = 0
+    now = datetime.now(UTC)
+
+    async for room_doc in cursor:
+        set_updates: dict[str, Any] = {}
+
+        hist_uids, ch_hist = _anonymize_uid_list(room_doc.get("history_participant_uids"), uid, anon_uid)
+        if ch_hist:
+            set_updates["history_participant_uids"] = hist_uids
+
+        part_uids, ch_part = _anonymize_uid_list(room_doc.get("participant_uids"), uid, anon_uid)
+        if ch_part:
+            set_updates["participant_uids"] = part_uids
+
+        rec_ops, ch_rec = _anonymize_uid_list(room_doc.get("recording_operator_uids"), uid, anon_uid)
+        if ch_rec:
+            set_updates["recording_operator_uids"] = rec_ops
+
+        hist_vmap, ch_hvmap = _anonymize_vehicle_map(room_doc.get("history_vehicle_map"), uid, anon_uid)
+        if ch_hvmap:
+            set_updates["history_vehicle_map"] = hist_vmap
+
+        vmap, ch_vmap = _anonymize_vehicle_map(room_doc.get("vehicle_map"), uid, anon_uid)
+        if ch_vmap:
+            set_updates["vehicle_map"] = vmap
+
+        if room_doc.get("owner_uid") == uid:
+            set_updates["owner_uid"] = anon_uid
+        if room_doc.get("ended_by_uid") == uid:
+            set_updates["ended_by_uid"] = anon_uid
+
+        raw_pins = room_doc.get("pinpoints")
+        if isinstance(raw_pins, list):
+            pins_changed = False
+            new_pins = []
+            for p in raw_pins:
+                if isinstance(p, dict) and p.get("created_by_uid") == uid:
+                    pc = dict(p)
+                    pc["created_by_uid"] = anon_uid
+                    pc["created_by_name"] = DELETED_PILOT_LABEL
+                    new_pins.append(pc)
+                    pins_changed = True
+                else:
+                    new_pins.append(p)
+            if pins_changed:
+                set_updates["pinpoints"] = new_pins
+
+        raw_checklist = room_doc.get("checklist")
+        if isinstance(raw_checklist, list):
+            cl_changed = False
+            new_cl = []
+            for item in raw_checklist:
+                if not isinstance(item, dict):
+                    new_cl.append(item)
+                    continue
+                ic = dict(item)
+                if ic.get("created_by_uid") == uid:
+                    ic["created_by_uid"] = anon_uid
+                    ic["created_by_name"] = DELETED_PILOT_LABEL
+                    cl_changed = True
+                cb_list = ic.get("checked_by")
+                if isinstance(cb_list, list):
+                    new_cb = []
+                    for cb in cb_list:
+                        if isinstance(cb, dict) and cb.get("uid") == uid:
+                            cbc = dict(cb)
+                            cbc["uid"] = anon_uid
+                            cbc["name"] = DELETED_PILOT_LABEL
+                            cbc["photo_url"] = ""
+                            new_cb.append(cbc)
+                            cl_changed = True
+                        else:
+                            new_cb.append(cb)
+                    ic["checked_by"] = new_cb
+                new_cl.append(ic)
+            if cl_changed:
+                set_updates["checklist"] = new_cl
+
+        raw_alerts_hist = room_doc.get("alerts_history")
+        if isinstance(raw_alerts_hist, list):
+            ah_changed = False
+            new_ah = []
+            for al in raw_alerts_hist:
+                if isinstance(al, dict) and al.get("participant") == uid:
+                    alc = dict(al)
+                    alc["participant"] = anon_uid
+                    msg = alc.get("message")
+                    if display_name and isinstance(msg, str) and display_name in msg:
+                        alc["message"] = msg.replace(display_name, DELETED_PILOT_LABEL)
+                    new_ah.append(alc)
+                    ah_changed = True
+                else:
+                    new_ah.append(al)
+            if ah_changed:
+                set_updates["alerts_history"] = new_ah
+
+        if set_updates:
+            set_updates["updated_at"] = now
+            await db_mod.rooms.update_one(
+                {"_id": room_doc["_id"]},
+                {"$set": set_updates},
+            )
+            rooms_anonymized += 1
+
+    alert_cursor = db_mod.alerts.find(
+        {"$or": [{"participant": uid}, {"participant": {"$regex": f"^{re.escape(uid)}:"}}]}
+    )
+    async for alert_doc in alert_cursor:
+        alert_set: dict[str, Any] = {"participant": anon_uid}
+        msg = alert_doc.get("message")
+        if display_name and isinstance(msg, str) and display_name in msg:
+            alert_set["message"] = msg.replace(display_name, DELETED_PILOT_LABEL)
+        await db_mod.alerts.update_one({"_id": alert_doc["_id"]}, {"$set": alert_set})
+
+    return rooms_anonymized
+
+
+@router.delete("/v1/convoy/me")
+@router.delete("/convoy/me", include_in_schema=False)
+async def delete_convoy_pilot_account(
+    request: Request,
+    account: Account = Depends(current_account),
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+):
+    """Supprime le compte Waykoo du pilote, quitte ses salons actifs, anonymise son historique partagé et révoque ses jetons."""
+    uid = account.uid
+    display_name = account.display_name
+    now = datetime.now(UTC)
+    uid_digest = hashlib.sha256(uid.encode("utf-8")).hexdigest()
+    anon_uid = f"deleted_{uid_digest[:12]}"
+    redis_client = getattr(request.app.state, "redis", None)
+
+    # 1. Sortie des salons actifs (passation leader ou clôture si dernier participant + LiveKit)
+    active_rooms = await db_mod.rooms.find(
+        {
+            "mode": "convoy",
+            "finished": {"$ne": True},
+            "$or": [{"owner_uid": uid}, {"participant_uids": uid}],
+        },
+        {"_id": 0},
+    ).to_list(length=200)
+    rooms_left = 0
+    for room_doc in active_rooms:
+        await _leave_convoy_room_internal(
+            room_doc,
+            uid,
+            redis_client,
+            keep_open=False,
+        )
+        rooms_left += 1
+
+    # 2. Suppression profil & token FCM (le compte Firebase Auth externe n'est pas supprimé)
+    await db_mod.users_col.delete_one({"_id": uid})
+    _join_failures.pop(uid, None)
+
+    # 3. Suppression des points de télémétrie / traces GPS personnels du pilote
+    await db_mod.col.delete_many(
+        {"$or": [{"participant": uid}, {"participant": {"$regex": f"^{re.escape(uid)}:"}}]}
+    )
+
+    # 4. Anonymisation des convois passés et données partagées
+    rooms_anonymized = await _anonymize_user_history(uid, anon_uid, display_name)
+
+    # 5. Révocation immédiate du jeton courant et de toute session antérieure
+    raw_token = credentials.credentials if credentials else None
+    current_tv: int | None = None
+    if isinstance(raw_token, str) and raw_token.startswith("wk1."):
+        try:
+            wk_claims = verify_waykoo_guest_token(raw_token) or {}
+            if wk_claims.get("tv") is not None:
+                current_tv = int(wk_claims["tv"])
+        except Exception:
+            current_tv = None
+    await revoke_account_tokens(uid, raw_token=raw_token, current_tv=current_tv)
+
+    # 6. Journal d'audit sans donnée personnelle
+    log.info(
+        "Account deleted audit uid_hash=%s ts=%s rooms_left=%d rooms_anonymized=%d",
+        uid_digest[:16],
+        now.isoformat(),
+        rooms_left,
+        rooms_anonymized,
+    )
+    return {"deleted": True, "uid": uid}
+
+
 @router.post("/v1/convoy/auth/google")
 @router.post("/convoy/auth/google", include_in_schema=False)
 async def authenticate_convoy_google(
@@ -712,6 +962,7 @@ async def authenticate_convoy_google(
         email=email,
         photo_url=photo_url,
         auth_provider="google",
+        token_version=await get_next_token_version(uid),
     )
     return {
         "token": token,
@@ -788,6 +1039,7 @@ async def authenticate_convoy_guest(
         email=email or None,
         photo_url=photo_url or None,
         auth_provider="waykoo_guest",
+        token_version=await get_next_token_version(uid),
     )
     return {
         "token": token,
@@ -1864,29 +2116,38 @@ async def trigger_convoy_sos(
         "lng": float(lng) if isinstance(lng, (int, float)) else None,
         "triggered_at": now.isoformat(),
     }
+    alert_doc = {
+        "room_name": room_name,
+        "participant": account.uid,
+        "type": f"CONVOY_{alert_type.upper()}",
+        "value": 1.0,
+        "message": message,
+        "lat": alert_payload["lat"],
+        "lng": alert_payload["lng"],
+        "pts_ms": 0.0,
+        "ts": now_ms,
+        "inserted_at": now,
+    }
+    archived_alert = {
+        **alert_doc,
+        "inserted_at": _to_iso_utc(now) or now.isoformat(),
+    }
     await db_mod.rooms.update_one(
         {"room_name": room_name},
         {
             "$set": {
                 f"vehicle_map.{account.uid}.active_alert": alert_payload,
                 "updated_at": now,
-            }
+            },
+            "$push": {
+                "alerts_history": {
+                    "$each": [archived_alert],
+                    "$slice": -200,
+                }
+            },
         },
     )
-    await db_mod.alerts.insert_one(
-        {
-            "room_name": room_name,
-            "participant": account.uid,
-            "type": f"CONVOY_{alert_type.upper()}",
-            "value": 1.0,
-            "message": message,
-            "lat": alert_payload["lat"],
-            "lng": alert_payload["lng"],
-            "pts_ms": 0.0,
-            "ts": now_ms,
-            "inserted_at": now,
-        }
-    )
+    await db_mod.alerts.insert_one(dict(alert_doc))
     await notify_convoy_participants(
         room_doc,
         exclude_uid=account.uid,
@@ -1902,6 +2163,46 @@ async def trigger_convoy_sos(
         high_priority=True,
     )
     return {"room_name": room_name, "uid": account.uid, "active_alert": alert_payload}
+
+
+def _merge_convoy_alerts(
+    db_alerts: list[dict[str, Any]],
+    archived_alerts: Any,
+    *,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """Fusionne et déduplique les alertes de `db.alerts` et de `room_state.alerts_history`."""
+    merged: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, float]] = set()
+    sources: list[dict[str, Any]] = []
+    for src in (db_alerts or [], archived_alerts or []):
+        if isinstance(src, list):
+            for item in src:
+                if isinstance(item, dict):
+                    sources.append(item)
+
+    for raw in sources:
+        item = dict(raw)
+        item.pop("_id", None)
+        if item.get("inserted_at") is not None:
+            item["inserted_at"] = _to_iso_utc(item.get("inserted_at")) or str(item.get("inserted_at"))
+        try:
+            ts_val = float(item.get("ts") or 0.0)
+        except (TypeError, ValueError):
+            ts_val = 0.0
+        item["ts"] = ts_val
+        dedup_key = (
+            str(item.get("participant") or ""),
+            str(item.get("type") or ""),
+            round(ts_val, 1),
+        )
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        merged.append(item)
+
+    merged.sort(key=lambda a: float(a.get("ts") or 0.0), reverse=True)
+    return merged[:limit]
 
 
 async def _compute_convoy_summary_and_tracks(
@@ -2009,37 +2310,31 @@ async def _compute_convoy_summary_and_tracks(
     return summary, sampled_tracks
 
 
-@router.post("/v1/convoy/rooms/{code_or_room_name}/leave")
-@router.post("/convoy/rooms/{code_or_room_name}/leave", include_in_schema=False)
-async def leave_convoy_room(
-    code_or_room_name: str,
-    request: Request,
-    body: dict[str, Any] | None = Body(default=None),
-    account: Account = Depends(current_account),
-):
-    """Permet à un pilote (y compris le Leader) de quitter sans fermer le salon : si le Leader part, V2 devient Leader."""
-    room_doc = await _find_convoy_room(code_or_room_name, include_finished=True)
-    if not can_join_room(account, room_doc):
-        raise HTTPException(status_code=403, detail="Accès refusé à ce salon.")
-
+async def _leave_convoy_room_internal(
+    room_doc: dict[str, Any],
+    uid: str,
+    redis_client: Any,
+    *,
+    keep_open: bool = False,
+) -> dict[str, Any]:
+    """Logique réutilisable de sortie de salon (passation Leader -> V2 ou clôture si dernier participant)."""
     room_name = room_doc["room_name"]
     if room_doc.get("finished"):
         return {
             "room_name": room_name,
             "left": True,
             "finished": True,
-            "uid": account.uid,
+            "uid": uid,
             "new_owner_uid": room_doc.get("owner_uid"),
             "leader_transferred": False,
         }
 
-    keep_open = bool((body or {}).get("keep_open", False))
     now = datetime.now(UTC)
     remaining_uids = [
-        u for u in (room_doc.get("participant_uids") or []) if u != account.uid
+        u for u in (room_doc.get("participant_uids") or []) if u != uid
     ]
     recording_ops = [
-        u for u in (room_doc.get("recording_operator_uids") or []) if u != account.uid
+        u for u in (room_doc.get("recording_operator_uids") or []) if u != uid
     ]
     raw_vmap = room_doc.get("vehicle_map")
     vehicle_map: dict[str, Any] = (
@@ -2049,7 +2344,7 @@ async def leave_convoy_room(
     )
 
     if not remaining_uids and keep_open:
-        await _remove_livekit_participant(room_name, account.uid)
+        await _remove_livekit_participant(room_name, uid)
         await db_mod.rooms.update_one(
             {"room_name": room_name},
             {"$set": {"participants": [], "count": 0, "updated_at": now}},
@@ -2058,16 +2353,24 @@ async def leave_convoy_room(
             "room_name": room_name,
             "left": True,
             "finished": False,
-            "uid": account.uid,
+            "uid": uid,
             "new_owner_uid": room_doc.get("owner_uid"),
             "leader_transferred": False,
         }
 
-    vehicle_map.pop(account.uid, None)
+    vehicle_map.pop(uid, None)
 
     # Si plus aucun véhicule ne reste dans le convoi, on clôture proprement le salon vide tout en préservant l'historique
     if not remaining_uids:
         summary, _ = await _compute_convoy_summary_and_tracks(room_doc, include_tracks=False)
+        db_alerts = (
+            await db_mod.alerts.find({"room_name": room_name}, {"_id": 0})
+            .sort("ts", -1)
+            .limit(200)
+            .to_list(length=200)
+        )
+        merged_alerts = _merge_convoy_alerts(db_alerts, room_doc.get("alerts_history"), limit=200)
+        summary["alerts_count"] = max(int(summary.get("alerts_count") or 0), len(merged_alerts))
         await db_mod.rooms.update_one(
             {"room_name": room_name},
             {
@@ -2081,22 +2384,23 @@ async def leave_convoy_room(
                     "finished": True,
                     "ended_at": now,
                     "summary": summary,
+                    "alerts_history": merged_alerts,
                     "updated_at": now,
                 }
             },
         )
-        await _close_livekit_room(room_name, getattr(request.app.state, "redis", None))
+        await _close_livekit_room(room_name, redis_client)
         return {
             "room_name": room_name,
             "left": True,
             "finished": True,
-            "uid": account.uid,
+            "uid": uid,
             "new_owner_uid": None,
             "leader_transferred": False,
         }
 
     # Passation automatique du rôle Leader au véhicule suivant (V2) si le Leader quitte le convoi
-    was_leader = account.uid == room_doc.get("owner_uid")
+    was_leader = uid == room_doc.get("owner_uid")
     if was_leader:
         new_owner_uid = remaining_uids[0]
         if new_owner_uid not in recording_ops:
@@ -2120,15 +2424,37 @@ async def leave_convoy_room(
             }
         },
     )
-    await _remove_livekit_participant(room_name, account.uid)
+    await _remove_livekit_participant(room_name, uid)
     return {
         "room_name": room_name,
         "left": True,
         "finished": False,
-        "uid": account.uid,
+        "uid": uid,
         "new_owner_uid": new_owner_uid,
         "leader_transferred": was_leader,
     }
+
+
+@router.post("/v1/convoy/rooms/{code_or_room_name}/leave")
+@router.post("/convoy/rooms/{code_or_room_name}/leave", include_in_schema=False)
+async def leave_convoy_room(
+    code_or_room_name: str,
+    request: Request,
+    body: dict[str, Any] | None = Body(default=None),
+    account: Account = Depends(current_account),
+):
+    """Permet à un pilote (y compris le Leader) de quitter sans fermer le salon : si le Leader part, V2 devient Leader."""
+    room_doc = await _find_convoy_room(code_or_room_name, include_finished=True)
+    if not can_join_room(account, room_doc):
+        raise HTTPException(status_code=403, detail="Accès refusé à ce salon.")
+
+    keep_open = bool((body or {}).get("keep_open", False))
+    return await _leave_convoy_room_internal(
+        room_doc,
+        account.uid,
+        getattr(request.app.state, "redis", None),
+        keep_open=keep_open,
+    )
 
 
 @router.post("/v1/convoy/rooms/{code_or_room_name}/end")
@@ -2149,6 +2475,14 @@ async def end_convoy_room(
     room_name = room_doc["room_name"]
     now = datetime.now(UTC)
     summary, _ = await _compute_convoy_summary_and_tracks(room_doc, include_tracks=False)
+    db_alerts = (
+        await db_mod.alerts.find({"room_name": room_name}, {"_id": 0})
+        .sort("ts", -1)
+        .limit(200)
+        .to_list(length=200)
+    )
+    merged_alerts = _merge_convoy_alerts(db_alerts, room_doc.get("alerts_history"), limit=200)
+    summary["alerts_count"] = max(int(summary.get("alerts_count") or 0), len(merged_alerts))
     await db_mod.rooms.update_one(
         {"room_name": room_name},
         {
@@ -2157,6 +2491,7 @@ async def end_convoy_room(
                 "ended_at": now,
                 "ended_by_uid": account.uid,
                 "summary": summary,
+                "alerts_history": merged_alerts,
                 "count": 0,
                 "participants": [],
                 "recording": False,
@@ -2189,10 +2524,11 @@ async def end_convoy_room(
 @router.get("/v1/convoy/history")
 @router.get("/convoy/history", include_in_schema=False)
 async def list_convoy_history(
-    limit: int = Query(default=30, ge=1, le=100),
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     account: Account = Depends(current_account),
 ):
-    """Retourne l'historique complet des convois (actifs et terminés) auxquels l'utilisateur a participé."""
+    """Retourne l'historique complet et paginé des convois (actifs et terminés) auxquels l'utilisateur a participé."""
     query = {
         "mode": "convoy",
         "$or": [
@@ -2204,8 +2540,7 @@ async def list_convoy_history(
     docs = (
         await db_mod.rooms.find(query, {"_id": 0})
         .sort("created_at", -1)
-        .limit(max(limit * 3, 200))
-        .to_list(length=max(limit * 3, 200))
+        .to_list(length=5000)
     )
 
     convoys: list[dict[str, Any]] = []
@@ -2230,15 +2565,20 @@ async def list_convoy_history(
             doc.get("planned_distance_km")
             or _compute_route_distance_km(planned_route)
         )
+        pinpoints_count = len(doc.get("pinpoints") or [])
+        archived_alerts_count = len(doc.get("alerts_history") or [])
 
         raw_summary = doc.get("summary")
         if isinstance(raw_summary, dict):
+            alerts_count = max(int(raw_summary.get("alerts_count") or 0), archived_alerts_count)
             summary = {
                 **raw_summary,
                 "checklist_completed_count": checklist_done,
                 "checklist_total_count": checklist_total,
+                "alerts_count": alerts_count,
             }
         else:
+            alerts_count = archived_alerts_count
             summary = {
                 "total_participants": len(participants),
                 "planned_distance_km": planned_dist,
@@ -2246,7 +2586,7 @@ async def list_convoy_history(
                 "max_speed_kmh": 0.0,
                 "checklist_completed_count": checklist_done,
                 "checklist_total_count": checklist_total,
-                "alerts_count": 0,
+                "alerts_count": alerts_count,
             }
 
         convoys.append(
@@ -2266,6 +2606,8 @@ async def list_convoy_history(
                 "planned_distance_km": planned_dist,
                 "checklist_completed_count": checklist_done,
                 "checklist_total_count": checklist_total,
+                "pinpoints_count": pinpoints_count,
+                "alerts_count": alerts_count,
                 "participants": participants,
                 "summary": summary,
             }
@@ -2279,11 +2621,15 @@ async def list_convoy_history(
         ),
         reverse=True,
     )
-    convoys = convoys[:limit]
+    total_count = len(convoys)
+    page = convoys[offset : offset + limit]
 
     return {
-        "count": len(convoys),
-        "convoys": convoys,
+        "count": len(page),
+        "total_count": total_count,
+        "offset": offset,
+        "limit": limit,
+        "convoys": page,
     }
 
 
@@ -2320,12 +2666,15 @@ async def get_convoy_room_summary(
     alerts_docs = (
         await db_mod.alerts.find({"room_name": room_name}, {"_id": 0})
         .sort("ts", -1)
-        .limit(100)
-        .to_list(length=100)
+        .limit(200)
+        .to_list(length=200)
     )
-    for a in alerts_docs:
-        if isinstance(a.get("inserted_at"), datetime):
-            a["inserted_at"] = _to_iso_utc(a["inserted_at"])
+    merged_alerts = _merge_convoy_alerts(alerts_docs, room_doc.get("alerts_history"), limit=200)
+    summary["alerts_count"] = max(
+        int(summary.get("alerts_count") or 0),
+        len(merged_alerts),
+        int((room_doc.get("summary") or {}).get("alerts_count") or 0),
+    )
 
     return {
         "room_name": room_name,
@@ -2346,7 +2695,7 @@ async def get_convoy_room_summary(
         ),
         "checklist": checklist,
         "pinpoints": list(room_doc.get("pinpoints") or []),
-        "alerts": alerts_docs,
+        "alerts": merged_alerts,
         "summary": summary,
         "recorded_tracks": recorded_tracks,
     }

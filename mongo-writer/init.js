@@ -40,5 +40,5 @@ print('✅ Collections room_state et recordings initialisées');
 db.createCollection('alerts');
 db.alerts.createIndex({ room_name: 1, ts: -1 });
 db.alerts.createIndex({ type: 1, pts_ms: 1 });
-db.alerts.createIndex({ inserted_at: 1 }, { expireAfterSeconds: 604800 });
+db.alerts.createIndex({ inserted_at: -1 });
 print('✅ Collection alerts initialisée');

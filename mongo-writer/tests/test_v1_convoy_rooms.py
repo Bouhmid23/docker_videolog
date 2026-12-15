@@ -1,4 +1,5 @@
 """Tests d'intégration complets pour l'API Waykoo Convoy (/v1/convoy/*, /mobile/rooms, /token, /health)."""
+from datetime import UTC, datetime, timedelta
 import pytest
 
 import api as api_mod
@@ -565,13 +566,15 @@ async def test_google_auth_planned_route_checklist_pinpoints_history_and_gpx(
     t_walid = r_google2.json()["token"]
 
     # 2. Ahmed crée un convoi planifié avec dates, tracé prédéfini et checklist Pack Désert 4x4
+    start_dt = datetime.now(UTC) + timedelta(days=1)
+    end_dt = start_dt + timedelta(days=3)
     r_create = await client.post(
         "/v1/convoy/rooms",
         headers={"Authorization": f"Bearer {t_ahmed}"},
         json={
             "title": "Raid Chott & Ong Jemel",
-            "start_date": "2026-12-10T08:00:00Z",
-            "end_date": "2026-12-13T18:00:00Z",
+            "start_date": start_dt.isoformat(),
+            "end_date": end_dt.isoformat(),
             "route_preset": "chott_ong_jemel",
             "use_default_checklist": True,
         },
@@ -579,8 +582,8 @@ async def test_google_auth_planned_route_checklist_pinpoints_history_and_gpx(
     assert r_create.status_code == 200, r_create.text
     created = r_create.json()
     code = created["access_code"]
-    assert created["start_date"].startswith("2026-12-10")
-    assert created["end_date"].startswith("2026-12-13")
+    assert created["start_date"].startswith(start_dt.date().isoformat())
+    assert created["end_date"].startswith(end_dt.date().isoformat())
     assert len(created["planned_route"]) == 4
     assert created["planned_distance_km"] > 20.0
     assert len(created["checklist"]) == 8

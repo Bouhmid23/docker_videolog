@@ -16,11 +16,11 @@ LK_URL = os.environ.get("LIVEKIT_URL", "http://livekit:7880")
 LK_KEY = os.environ["LIVEKIT_API_KEY"]
 LK_SECRET = os.environ["LIVEKIT_API_SECRET"]
 LK_PUB_URL = os.environ.get("LIVEKIT_PUBLIC_URL", "ws://10.0.2.2:7880")
-MINIO_EP = os.environ.get("MINIO_ENDPOINT", "http://minio:9000")
-MINIO_AK = os.environ["MINIO_ACCESS_KEY"]
-MINIO_SK = os.environ["MINIO_SECRET_KEY"]
+MINIO_EP = os.environ.get("MINIO_ENDPOINT", "")
+MINIO_AK = os.environ.get("MINIO_ACCESS_KEY", "")
+MINIO_SK = os.environ.get("MINIO_SECRET_KEY", "")
 REC_BUCKET = os.environ.get("RECORDINGS_BUCKET", "recordings")
-MINIO_PUBLIC_URL = os.environ["MINIO_PUBLIC_URL"]
+MINIO_PUBLIC_URL = os.environ.get("MINIO_PUBLIC_URL", "")
 RECORDING_MODE = os.environ.get("RECORDING_MODE", "manual").strip().lower()
 RECORDING_MAX_DURATION_SECONDS = max(
     1, int(os.environ.get("RECORDING_MAX_DURATION_SECONDS", "180"))

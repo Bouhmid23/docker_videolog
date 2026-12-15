@@ -45,9 +45,17 @@ async def generate_token(body: dict, account: Account = Depends(current_account)
 
     uid = account.uid
     is_leader = uid == room_doc.get("owner_uid")
-    lk_role = "leader" if is_leader else "member"
     v_map = room_doc.get("vehicle_map") if isinstance(room_doc.get("vehicle_map"), dict) else {}
     v_entry = v_map.get(uid) if isinstance(v_map.get(uid), dict) else {}
+    requested_role = str(body.get("role") or "").strip().lower()
+    entry_role = str(v_entry.get("role") or "").strip().lower()
+    if is_leader:
+        lk_role = "leader"
+    elif entry_role == "observer" or requested_role == "observer":
+        lk_role = "observer"
+    else:
+        lk_role = "member"
+    is_observer = lk_role == "observer"
     vehicle_name = v_entry.get("vehicle_name") or account.vehicle_name
 
     identity = f"{uid}:web" if body.get("client") == "web" else uid
@@ -71,7 +79,8 @@ async def generate_token(body: dict, account: Account = Depends(current_account)
                 lkapi.VideoGrants(
                     room_join=True,
                     room=room,
-                    can_publish=True,
+                    can_publish=not is_observer,
+                    can_publish_data=not is_observer,
                     can_subscribe=True,
                 )
             )

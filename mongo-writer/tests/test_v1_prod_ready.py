@@ -213,3 +213,200 @@ async def test_fcm_token_save_clear_and_convoy_notifications(client, monkeypatch
     )
     assert patch_clear.status_code == 200
     assert patch_clear.json()["has_fcm_token"] is False
+
+
+@pytest.mark.asyncio
+async def test_permanent_sos_archive_survives_alerts_collection_purge(client):
+    """Les SOS, points critiques et routes restent archivés dans summary/history même après purge de db.alerts."""
+    create_res = await client.post(
+        "/v1/convoy/rooms",
+        json={
+            "title": "Raid Permanent",
+            "planned_route": [
+                {"name": "Tozeur", "lat": 33.9197, "lng": 8.1335},
+                {"name": "Ong Jemel", "lat": 33.9942, "lng": 7.8431},
+            ],
+        },
+    )
+    assert create_res.status_code == 200
+    code = create_res.json()["access_code"]
+
+    pin_res = await client.post(
+        f"/v1/convoy/rooms/{code}/pinpoints",
+        json={"kind": "danger", "label": "Dune cassante", "lat": 33.95, "lng": 7.98},
+    )
+    assert pin_res.status_code == 200
+
+    sos_res = await client.post(
+        f"/v1/convoy/rooms/{code}/sos",
+        json={"type": "sos", "message": "Crevaison piste sud", "lat": 33.96, "lng": 7.95},
+    )
+    assert sos_res.status_code == 200
+
+    end_res = await client.post(f"/v1/convoy/rooms/{code}/end")
+    assert end_res.status_code == 200
+
+    # Simuler une suppression totale de la collection `alerts`
+    await db_mod.alerts.delete_many({})
+
+    summary_res = await client.get(f"/v1/convoy/rooms/{code}/summary")
+    assert summary_res.status_code == 200
+    summary_data = summary_res.json()
+    assert len(summary_data["alerts"]) == 1
+    assert summary_data["alerts"][0]["message"] == "Crevaison piste sud"
+    assert summary_data["summary"]["alerts_count"] >= 1
+    assert len(summary_data["pinpoints"]) == 1
+    assert summary_data["pinpoints"][0]["label"] == "Dune cassante"
+    assert len(summary_data["planned_route"]) == 2
+
+    hist_res = await client.get("/v1/convoy/history")
+    assert hist_res.status_code == 200
+    hist_data = hist_res.json()
+    assert hist_data["total_count"] == 1
+    assert hist_data["convoys"][0]["alerts_count"] >= 1
+    assert hist_data["convoys"][0]["pinpoints_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_history_pagination_returns_all_convoys(client):
+    """GET /v1/convoy/history supporte limit/offset et retourne total_count exact."""
+    created_codes = []
+    for idx in range(3):
+        res = await client.post(
+            "/v1/convoy/rooms",
+            json={"title": f"Convoi {idx + 1}"},
+        )
+        assert res.status_code == 200
+        created_codes.append(res.json()["access_code"])
+
+    page1 = await client.get("/v1/convoy/history", params={"limit": 2, "offset": 0})
+    assert page1.status_code == 200
+    p1 = page1.json()
+    assert p1["total_count"] == 3
+    assert p1["count"] == 2
+    assert p1["offset"] == 0
+    assert p1["limit"] == 2
+
+    page2 = await client.get("/v1/convoy/history", params={"limit": 2, "offset": 2})
+    assert page2.status_code == 200
+    p2 = page2.json()
+    assert p2["total_count"] == 3
+    assert p2["count"] == 1
+
+    returned_codes = {c["access_code"] for c in (p1["convoys"] + p2["convoys"])}
+    assert returned_codes == set(created_codes)
+
+
+@pytest.mark.asyncio
+async def test_recordings_routes_disabled(client):
+    """Les routes d'enregistrement vidéo Egress/MinIO ne doivent plus être exposées."""
+    res = await client.post("/mobile/rooms/test-room/recording/start")
+    assert res.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_livekit_webhook_requires_auth_header(client):
+    """POST /webhook/livekit doit rejeter tout appel sans en-tête Authorization."""
+    res = await client.post("/webhook/livekit", json={"event": "room_started"})
+    assert res.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_livekit_webhook_publishes_room_events_and_tracks_participants(
+    client, monkeypatch
+):
+    """POST /webhook/livekit met à jour participants/count et publie sur Redis `room:events`."""
+    import json
+    from livekit import api as lkapi
+    import api as api_mod
+
+    monkeypatch.setattr(lkapi.WebhookReceiver, "receive", lambda self, body, auth: None)
+
+    published: list[tuple[str, dict]] = []
+
+    class _FakeRedis:
+        async def publish(self, channel: str, message: str):
+            published.append((channel, json.loads(message)))
+
+    original_redis = getattr(api_mod.app.state, "redis", None)
+    api_mod.app.state.redis = _FakeRedis()
+    try:
+        create_res = await client.post("/v1/convoy/rooms", json={"title": "Test Webhook"})
+        assert create_res.status_code == 200
+        room_name = create_res.json()["room_name"]
+
+        headers = {"Authorization": "Bearer test-livekit-sig"}
+
+        r1 = await client.post(
+            "/webhook/livekit",
+            json={"event": "room_started", "room": {"name": room_name}},
+            headers=headers,
+        )
+        assert r1.status_code == 200
+
+        # Agent interne telemetry-agent -> ignoré dans `count`
+        r2 = await client.post(
+            "/webhook/livekit",
+            json={
+                "event": "participant_joined",
+                "room": {"name": room_name},
+                "participant": {"identity": "telemetry-agent"},
+            },
+            headers=headers,
+        )
+        assert r2.status_code == 200
+
+        r3 = await client.post(
+            "/webhook/livekit",
+            json={
+                "event": "participant_joined",
+                "room": {"name": room_name},
+                "participant": {"identity": "pilot-firebase-1"},
+            },
+            headers=headers,
+        )
+        assert r3.status_code == 200
+
+        room_doc = await db_mod.rooms.find_one({"room_name": room_name}, {"_id": 0})
+        assert room_doc["count"] == 1
+        assert "pilot-firebase-1" in room_doc["participants"]
+        assert "telemetry-agent" in room_doc["participants"]
+
+        r4 = await client.post(
+            "/webhook/livekit",
+            json={
+                "event": "participant_left",
+                "room": {"name": room_name},
+                "participant": {"identity": "pilot-firebase-1"},
+            },
+            headers=headers,
+        )
+        assert r4.status_code == 200
+
+        room_doc_after_leave = await db_mod.rooms.find_one({"room_name": room_name}, {"_id": 0})
+        assert room_doc_after_leave["count"] == 0
+
+        r5 = await client.post(
+            "/webhook/livekit",
+            json={"event": "room_finished", "room": {"name": room_name}},
+            headers=headers,
+        )
+        assert r5.status_code == 200
+
+        # Un convoi actif reste ouvert même après room_finished LiveKit (empty_timeout)
+        room_doc_after_finish = await db_mod.rooms.find_one({"room_name": room_name}, {"_id": 0})
+        assert room_doc_after_finish["finished"] is False
+        assert room_doc_after_finish["count"] == 0
+
+        events = [evt["type"] for ch, evt in published if ch == "room:events"]
+        assert events == [
+            "room_started",
+            "participant_joined",
+            "participant_joined",
+            "participant_left",
+            "room_finished",
+        ]
+        assert published[1][1]["count"] == 0  # telemetry-agent exclu du count
+        assert published[2][1]["count"] == 1
+    finally:
+        api_mod.app.state.redis = original_redis

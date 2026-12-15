@@ -25,7 +25,8 @@ from routers import (
     convoy_rooms,
     live_rooms,
     live_token,
-    recordings,
+    # Enregistrements vidéo Egress/MinIO mis de côté
+    # recordings,
     routing,
 )
 
@@ -85,7 +86,8 @@ app = FastAPI(
 app.include_router(convoy_rooms.router)
 app.include_router(live_rooms.router)
 app.include_router(live_token.router)
-app.include_router(recordings.router)
+# Enregistrements vidéo Egress/MinIO mis de côté
+# app.include_router(recordings.router)
 app.include_router(routing.router)
 
 

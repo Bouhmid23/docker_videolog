@@ -1,15 +1,36 @@
-"""Routes /mobile/rooms et /rooms/{room_name}/lobby dédiées aux salons Waykoo."""
+"""Routes /mobile/rooms, /rooms/{room_name}/lobby et /webhook/livekit dédiées aux salons Waykoo."""
+import asyncio
 from datetime import UTC, datetime, timedelta
+import json
 import logging
+import time
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from auth_firebase import Account, can_control_recording, can_join_room, current_account
+from core_config import LK_KEY, LK_SECRET
 import db as db_mod
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["waykoo-live-rooms"])
+_INTERNAL_IDENTITIES = {"telemetry-agent", "telemetry_agent", "egress", "livekit-egress"}
+
+
+def _is_internal_identity(identity: str) -> bool:
+    """Retourne True pour les identités système LiveKit/Waykoo exclues du comptage véhicules."""
+    norm = str(identity or "").strip().casefold()
+    return not norm or norm in _INTERNAL_IDENTITIES or norm.startswith("eg_")
+
+
+async def _publish_room_event(redis_client: Any, payload: dict[str, Any]) -> None:
+    """Publie en best-effort un événement de cycle de vie de salon sur Redis `room:events`."""
+    if redis_client is None:
+        return
+    try:
+        await redis_client.publish("room:events", json.dumps(payload))
+    except Exception as exc:
+        log.warning("Publication Redis room:events échouée : %s", exc)
 
 
 def _parse_utc_dt(val: Any) -> datetime | None:
@@ -77,10 +98,7 @@ async def get_room_lobby(
             for p in connected_raw
             if isinstance(p, (dict, str)) and p
         )
-        if uid
-        and uid.casefold()
-        not in {"telemetry-agent", "telemetry_agent", "egress", "livekit-egress"}
-        and not uid.upper().startswith("EG_")
+        if uid and not _is_internal_identity(uid)
     }
 
     participants = []
@@ -178,3 +196,132 @@ async def list_mobile_rooms(
         if len(result) >= limit:
             break
     return {"rooms": result, "count": len(result)}
+
+
+@router.post("/webhook/livekit")
+async def livekit_webhook(request: Request):
+    """Reçoit les webhooks LiveKit (cycle de vie des salons) et notifie telemetry-agent via Redis."""
+    from livekit import api as lkapi
+
+    raw_body = await request.body()
+    auth_header = request.headers.get("authorization")
+    if not auth_header:
+        raise HTTPException(status_code=401, detail="Missing LiveKit webhook authorization.")
+
+    try:
+        receiver = lkapi.WebhookReceiver(lkapi.TokenVerifier(LK_KEY, LK_SECRET))
+        await asyncio.to_thread(receiver.receive, raw_body.decode("utf-8"), auth_header)
+    except Exception as error:
+        log.warning("Rejected invalid LiveKit webhook: %s", error)
+        raise HTTPException(status_code=401, detail="Invalid LiveKit webhook signature.") from error
+
+    try:
+        body = json.loads(raw_body)
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise HTTPException(status_code=400, detail="Invalid JSON") from error
+
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+
+    event_type = str(body.get("event") or "").strip()
+    room_name = str((body.get("room") or {}).get("name") or "").strip()
+    participant = body.get("participant") or {}
+    identity = str(participant.get("identity") or "").strip()
+    redis_client = getattr(request.app.state, "redis", None)
+    now = datetime.now(UTC)
+
+    if event_type == "room_started":
+        if room_name:
+            await db_mod.rooms.update_one(
+                {"room_name": room_name},
+                {"$set": {"participants": [], "count": 0, "updated_at": now}},
+            )
+            await _publish_room_event(
+                redis_client,
+                {
+                    "event": "room_started",
+                    "type": "room_started",
+                    "room_name": room_name,
+                    "timestamp": time.time(),
+                },
+            )
+        return {"ok": True, "event": event_type}
+
+    if event_type == "room_finished":
+        if room_name:
+            # Conserve `finished` tel quel sur un convoi Waykoo actif :
+            # seul POST /v1/convoy/rooms/{code}/end (ou le départ du dernier pilote) clôture la session.
+            await db_mod.rooms.update_one(
+                {"room_name": room_name},
+                {"$set": {"participants": [], "count": 0, "updated_at": now}},
+            )
+            await _publish_room_event(
+                redis_client,
+                {
+                    "event": "room_finished",
+                    "type": "room_finished",
+                    "room_name": room_name,
+                    "timestamp": time.time(),
+                },
+            )
+        return {"ok": True, "event": event_type}
+
+    if event_type == "participant_joined":
+        if room_name and identity:
+            existing = await db_mod.rooms.find_one(
+                {"room_name": room_name},
+                {"_id": 0, "participants": 1},
+            )
+            if existing is not None:
+                participants = list(existing.get("participants") or [])
+                if identity not in participants:
+                    participants.append(identity)
+                count = sum(1 for p in participants if not _is_internal_identity(str(p)))
+                await db_mod.rooms.update_one(
+                    {"room_name": room_name},
+                    {"$set": {"participants": participants, "count": count, "updated_at": now}},
+                )
+            else:
+                count = 0 if _is_internal_identity(identity) else 1
+            await _publish_room_event(
+                redis_client,
+                {
+                    "event": "participant_joined",
+                    "type": "participant_joined",
+                    "room_name": room_name,
+                    "identity": identity,
+                    "count": count,
+                },
+            )
+        return {"ok": True, "event": event_type}
+
+    if event_type == "participant_left":
+        if room_name and identity:
+            existing = await db_mod.rooms.find_one(
+                {"room_name": room_name},
+                {"_id": 0, "participants": 1},
+            )
+            if existing is not None:
+                participants = [
+                    p for p in (existing.get("participants") or []) if p != identity
+                ]
+                count = sum(1 for p in participants if not _is_internal_identity(str(p)))
+                await db_mod.rooms.update_one(
+                    {"room_name": room_name},
+                    {"$set": {"participants": participants, "count": count, "updated_at": now}},
+                )
+            else:
+                count = 0
+            await _publish_room_event(
+                redis_client,
+                {
+                    "event": "participant_left",
+                    "type": "participant_left",
+                    "room_name": room_name,
+                    "identity": identity,
+                    "count": count,
+                },
+            )
+        return {"ok": True, "event": event_type}
+
+    return {"ok": True, "event": event_type, "ignored": True}

@@ -48,6 +48,7 @@ async def client(mock_claims):
         "alerts": mock_db.alerts,
         "rooms": mock_db.room_state,
         "users_col": mock_db.users,
+        "token_revocations": mock_db.token_revocations,
     }
     for attr, coll in mapping.items():
         setattr(db_mod, attr, coll)
