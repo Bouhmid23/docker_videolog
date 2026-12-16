@@ -28,6 +28,7 @@ from routers import (
     # Enregistrements vidéo Egress/MinIO mis de côté
     # recordings,
     routing,
+    vehicles,
 )
 
 
@@ -89,6 +90,7 @@ app.include_router(live_token.router)
 # Enregistrements vidéo Egress/MinIO mis de côté
 # app.include_router(recordings.router)
 app.include_router(routing.router)
+app.include_router(vehicles.router)
 
 
 @app.get("/health", tags=["system"])
