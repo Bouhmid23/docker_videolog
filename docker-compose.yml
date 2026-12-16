@@ -85,7 +85,9 @@ services:
           domain: "${LIVEKIT_TURN_DOMAIN:-turn.waykoo.app}"
           tls_port: ${LIVEKIT_TURN_TLS_PORT:-5349}
           udp_port: ${LIVEKIT_TURN_UDP_PORT:-3478}
-          external_tls: true
+          external_tls: ${LIVEKIT_TURN_EXTERNAL_TLS:-true}
+          cert_file: "${LIVEKIT_TURN_CERT_FILE:-}"
+          key_file: "${LIVEKIT_TURN_KEY_FILE:-}"
         redis:
           address: redis:6379
         keys:
@@ -103,6 +105,8 @@ services:
             # - http://egress-webhook:8088/webhook/livekit # [DÉSACTIVÉ] Remplacé par dashboard-api:/webhook/livekit
             - http://dashboard-api:8000/webhook/livekit
           api_key: "${LIVEKIT_API_KEY:?}"
+    volumes:
+      - ${LIVEKIT_TURN_CERTS_DIR:-./secrets}:/etc/livekit-certs:ro
     networks:
       - videolog
     depends_on:
