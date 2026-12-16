@@ -22,7 +22,8 @@ mkdir -p "${BACKUP_DIR}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT_FILE="${BACKUP_DIR}/waykoo_${MONGO_INITDB_DATABASE}_${STAMP}.archive.gz"
 
-docker exec vl-mongo mongodump \
+MONGO_CONTAINER="${CONTAINER_PREFIX:-vl}-mongo"
+docker exec "${MONGO_CONTAINER}" mongodump \
   --username "${MONGO_ROOT_USER}" \
   --password "${MONGO_ROOT_PASSWORD}" \
   --authenticationDatabase admin \

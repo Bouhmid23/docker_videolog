@@ -35,7 +35,7 @@ services:
   caddy:
     <<: *base
     image: caddy:2.8-alpine
-    container_name: vl-caddy
+    container_name: ${CONTAINER_PREFIX:-vl}-caddy
     profiles:
       - proxy
     ports:
@@ -65,19 +65,19 @@ services:
   livekit:
     <<: *base
     image: livekit/livekit-server:v1.7.2
-    container_name: vl-livekit
+    container_name: ${CONTAINER_PREFIX:-vl}-livekit
     ports:
-      - "${BIND_HOST:-0.0.0.0}:7880:7880"   # signalisation WebSocket
-      - "7881:7881"                         # ICE/TCP fallback
-      - "7882:7882/udp"                     # média WebRTC UDP
-      - "${LIVEKIT_TURN_UDP_PORT:-3478}:3478/udp"   # TURN UDP (relais 4G/CGNAT)
-      - "${LIVEKIT_TURN_TLS_PORT:-5349}:5349"       # TURN/TLS
+      - "${BIND_HOST:-0.0.0.0}:${LIVEKIT_HTTP_PORT:-7880}:7880"   # signalisation WebSocket
+      - "${LIVEKIT_TCP_PORT:-7881}:${LIVEKIT_TCP_PORT:-7881}"     # ICE/TCP fallback
+      - "${LIVEKIT_UDP_PORT:-7882}:${LIVEKIT_UDP_PORT:-7882}/udp" # média WebRTC UDP
+      - "${LIVEKIT_TURN_UDP_PORT:-3478}:${LIVEKIT_TURN_UDP_PORT:-3478}/udp" # TURN UDP (relais 4G/CGNAT)
+      - "${LIVEKIT_TURN_TLS_PORT:-5349}:${LIVEKIT_TURN_TLS_PORT:-5349}"     # TURN/TLS
     environment:
       LIVEKIT_CONFIG: |
         port: 7880
         rtc:
-          tcp_port: 7881
-          udp_port: 7882
+          tcp_port: ${LIVEKIT_TCP_PORT:-7881}
+          udp_port: ${LIVEKIT_UDP_PORT:-7882}
           use_external_ip: ${LIVEKIT_USE_EXTERNAL_IP:-false}
           node_ip: "${LIVEKIT_NODE_IP:-}"
         turn:
@@ -125,7 +125,7 @@ services:
   redis:
     <<: *base
     image: redis:7.2-alpine
-    container_name: vl-redis
+    container_name: ${CONTAINER_PREFIX:-vl}-redis
     volumes:
       - redis_data:/data
     command: >
@@ -153,7 +153,7 @@ services:
   mongo:
     <<: *base
     image: mongo:7.0
-    container_name: vl-mongo
+    container_name: ${CONTAINER_PREFIX:-vl}-mongo
     command: ["mongod", "--wiredTigerCacheSizeGB", "0.25", "--bind_ip_all"]
     volumes:
       - mongo_data:/data/db
@@ -314,7 +314,7 @@ services:
     build:
       context: ./telemetry-agent
       dockerfile: Dockerfile
-    container_name: vl-telemetry-agent
+    container_name: ${CONTAINER_PREFIX:-vl}-telemetry-agent
     environment:
       LIVEKIT_URL: ws://livekit:7880
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?}
@@ -345,7 +345,7 @@ services:
     build:
       context: ./mongo-writer
       dockerfile: Dockerfile
-    container_name: vl-mongo-writer
+    container_name: ${CONTAINER_PREFIX:-vl}-mongo-writer
     environment:
       MONGO_URL: mongodb://${MONGO_APP_USER:?}:${MONGO_APP_PASSWORD:?}@mongo:27017/videolog?authSource=videolog
       REDIS_URL: redis://redis:6379
@@ -373,9 +373,9 @@ services:
     build:
       context: ./mongo-writer
       dockerfile: Dockerfile.api
-    container_name: vl-dashboard-api
+    container_name: ${CONTAINER_PREFIX:-vl}-dashboard-api
     ports:
-      - "${BIND_HOST:-0.0.0.0}:8001:8000"
+      - "${BIND_HOST:-0.0.0.0}:${API_PORT:-8001}:8000"
     environment:
       MONGO_URL: mongodb://${MONGO_APP_USER:?}:${MONGO_APP_PASSWORD:?}@mongo:27017/videolog?authSource=videolog
       REDIS_URL: redis://redis:6379
@@ -433,7 +433,7 @@ services:
   osrm-tunisia:
     <<: *base
     image: ghcr.io/project-osrm/osrm-backend:v5.27.1
-    container_name: vl-osrm-tunisia
+    container_name: ${CONTAINER_PREFIX:-vl}-osrm-tunisia
     profiles:
       - osrm
     volumes:
