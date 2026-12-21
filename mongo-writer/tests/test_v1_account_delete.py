@@ -281,10 +281,11 @@ async def test_delete_me_anonymizes_shared_history_and_deletes_personal_telemetr
     assert adel_pin["created_by_name"] == "Pilote supprimé"
     assert karim_pin["created_by_name"] == "Karim"
 
-    # Alertes SOS anonymisées
+    # Alertes SOS anonymisées (nom humain "Pilote supprimé", aucun identifiant technique)
     assert len(s["alerts"]) == 1
-    assert s["alerts"][0]["participant"].startswith("deleted_")
+    assert s["alerts"][0]["participant"] == "Pilote supprimé"
     assert "Adel" not in (s["alerts"][0].get("message") or "")
+    assert "guest_" not in (s["alerts"][0].get("participant") or "")
 
 
 @pytest.mark.asyncio

@@ -24,6 +24,19 @@ api.{$DOMAIN} {
 	}
 }
 
+track.{$DOMAIN} {
+	import security_headers
+	encode zstd gzip
+
+	@live_track path /live /live/* /v1/convoy/public/live/*
+	handle @live_track {
+		reverse_proxy dashboard-api:8000
+	}
+	handle {
+		respond "Not Found" 404
+	}
+}
+
 # [DÉSACTIVÉ] Enregistrement vidéo Egress/MinIO mis de côté
 # minio.{$DOMAIN} {
 # 	reverse_proxy minio:9000 {

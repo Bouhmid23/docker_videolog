@@ -11,6 +11,7 @@ import os
 import time
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import (
     get_swagger_ui_html,
     get_swagger_ui_oauth2_redirect_html,
@@ -25,6 +26,7 @@ from routers import (
     convoy_rooms,
     live_rooms,
     live_token,
+    live_track,
     # Enregistrements vidéo Egress/MinIO mis de côté
     # recordings,
     routing,
@@ -84,9 +86,26 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+_CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get(
+        "CORS_ALLOW_ORIGINS",
+        "https://track.waykoo.app,https://waykoo.app,http://localhost:8001,http://127.0.0.1:8001",
+    ).split(",")
+    if origin.strip()
+]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_CORS_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "If-None-Match"],
+)
+
 app.include_router(convoy_rooms.router)
 app.include_router(live_rooms.router)
 app.include_router(live_token.router)
+app.include_router(live_track.router)
 # Enregistrements vidéo Egress/MinIO mis de côté
 # app.include_router(recordings.router)
 app.include_router(routing.router)

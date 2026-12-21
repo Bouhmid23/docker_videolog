@@ -54,6 +54,103 @@ def _rate_limit_int(env_name: str, default: int) -> int:
     except (TypeError, ValueError):
         return default
 
+
+ALLOWED_COHESION_PROFILES = ("urban", "touring", "raid")
+DEFAULT_COHESION_PROFILE = "raid"
+ALLOWED_SOS_SOURCES = ("manual", "auto_crash", "inactivity")
+_TECHNICAL_ID_RE = re.compile(
+    r"\b(?:google|guest|firebase|deleted)_[A-Za-z0-9_-]{3,}\b",
+    re.IGNORECASE,
+)
+
+
+def _live_track_base_url() -> str:
+    raw = os.environ.get("WAYKOO_LIVE_TRACK_BASE_URL", "https://track.waykoo.app/live")
+    cleaned = str(raw or "").strip().rstrip("/")
+    return cleaned or "https://track.waykoo.app/live"
+
+
+def _normalize_cohesion_profile(raw: Any, *, strict: bool = False) -> str:
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return DEFAULT_COHESION_PROFILE
+    val = str(raw).strip().lower()
+    if val in ALLOWED_COHESION_PROFILES:
+        return val
+    if strict:
+        raise HTTPException(
+            status_code=422,
+            detail="cohesion_profile invalide (valeurs autorisées : urban, touring, raid).",
+        )
+    return DEFAULT_COHESION_PROFILE
+
+
+def _normalize_sos_source(raw: Any) -> str:
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return "manual"
+    val = str(raw).strip().lower()
+    if val in ALLOWED_SOS_SOURCES:
+        return val
+    raise HTTPException(
+        status_code=422,
+        detail="source SOS invalide (valeurs autorisées : manual, auto_crash, inactivity).",
+    )
+
+
+def _is_technical_identifier(value: str | None) -> bool:
+    s = str(value or "").strip()
+    if not s:
+        return True
+    lower = s.lower()
+    if "@" in lower:
+        return True
+    if lower.startswith(("google_", "guest_", "firebase_", "deleted_")):
+        return True
+    return False
+
+
+def _safe_human_name(raw_name: Any, fallback: str = "Pilote") -> str:
+    s = str(raw_name or "").strip()
+    if not s or _is_technical_identifier(s):
+        return fallback
+    return s[:64]
+
+
+def _resolve_pilot_human_name(account: Account, room_doc: dict[str, Any]) -> str:
+    vmap = room_doc.get("vehicle_map") if isinstance(room_doc.get("vehicle_map"), dict) else {}
+    v_entry = vmap.get(account.uid) if isinstance(vmap.get(account.uid), dict) else {}
+    for candidate in (v_entry.get("name"), account.display_name):
+        name = _safe_human_name(candidate, fallback="")
+        if name:
+            return name
+    return "Pilote"
+
+
+def _sanitize_alert_text(text: str, *, uid: str | None = None, replacement: str = "Pilote") -> str:
+    cleaned = str(text or "").strip()
+    if uid and len(uid) >= 5:
+        cleaned = cleaned.replace(uid, replacement)
+    cleaned = _TECHNICAL_ID_RE.sub(replacement, cleaned)
+    return cleaned[:200]
+
+
+def _sanitize_alert_doc_for_api(raw: dict[str, Any]) -> dict[str, Any]:
+    item = dict(raw)
+    item.pop("_id", None)
+    item.pop("participant_uid", None)
+    raw_participant = str(item.get("participant") or "").strip()
+    if raw_participant.lower().startswith("deleted_"):
+        item["participant"] = DELETED_PILOT_LABEL
+    elif _is_technical_identifier(raw_participant):
+        item["participant"] = "Pilote"
+    if isinstance(item.get("message"), str):
+        item["message"] = _sanitize_alert_text(
+            item["message"],
+            replacement=item["participant"] or "Pilote",
+        )
+    if item.get("inserted_at") is not None:
+        item["inserted_at"] = _to_iso_utc(item.get("inserted_at")) or str(item.get("inserted_at"))
+    return item
+
 DESERT_4X4_CHECKLIST_PRESET: list[dict[str, str]] = [
     {"label": "Plaques de désensablage (x2 min.)", "category": "recovery"},
     {"label": "Sangle kinétique 8T + manilles souples", "category": "recovery"},
@@ -118,6 +215,7 @@ def _normalize_planned_route(raw_route: Any, preset_key: Any = None) -> list[dic
                 "lat": round(float(lat), 6),
                 "lng": round(float(lng), 6),
                 "order": idx,
+                "is_substep": bool(wp.get("is_substep", False)),
                 "note": note,
             }
         )
@@ -792,9 +890,14 @@ async def _anonymize_user_history(uid: str, anon_uid: str, display_name: str) ->
             ah_changed = False
             new_ah = []
             for al in raw_alerts_hist:
-                if isinstance(al, dict) and al.get("participant") == uid:
+                if isinstance(al, dict) and (
+                    al.get("participant_uid") == uid
+                    or al.get("participant") == uid
+                    or (display_name and al.get("participant") == display_name)
+                ):
                     alc = dict(al)
-                    alc["participant"] = anon_uid
+                    alc["participant"] = DELETED_PILOT_LABEL
+                    alc["participant_uid"] = anon_uid
                     msg = alc.get("message")
                     if display_name and isinstance(msg, str) and display_name in msg:
                         alc["message"] = msg.replace(display_name, DELETED_PILOT_LABEL)
@@ -814,10 +917,19 @@ async def _anonymize_user_history(uid: str, anon_uid: str, display_name: str) ->
             rooms_anonymized += 1
 
     alert_cursor = db_mod.alerts.find(
-        {"$or": [{"participant": uid}, {"participant": {"$regex": f"^{re.escape(uid)}:"}}]}
+        {
+            "$or": [
+                {"participant_uid": uid},
+                {"participant": uid},
+                {"participant": {"$regex": f"^{re.escape(uid)}:"}},
+            ]
+        }
     )
     async for alert_doc in alert_cursor:
-        alert_set: dict[str, Any] = {"participant": anon_uid}
+        alert_set: dict[str, Any] = {
+            "participant": DELETED_PILOT_LABEL,
+            "participant_uid": anon_uid,
+        }
         msg = alert_doc.get("message")
         if display_name and isinstance(msg, str) and display_name in msg:
             alert_set["message"] = msg.replace(display_name, DELETED_PILOT_LABEL)
@@ -1118,6 +1230,10 @@ async def create_convoy_room(
         now_iso,
     )
 
+    cohesion_profile = _normalize_cohesion_profile(
+        body.get("cohesion_profile"),
+        strict=("cohesion_profile" in body and body.get("cohesion_profile") is not None),
+    )
     access_code = await _generate_unique_access_code()
     short_ts = int(now.timestamp())
     room_name = f"waykoo-{access_code.lower()}-{short_ts}"
@@ -1145,6 +1261,7 @@ async def create_convoy_room(
         "recording": False,
         "finished": False,
         "locked": False,
+        "cohesion_profile": cohesion_profile,
         "qr_version": 1,
         "duration_s": duration_s,
         "start_date": start_dt.isoformat(),
@@ -1182,6 +1299,7 @@ async def create_convoy_room(
         "is_leader": True,
         "finished": False,
         "locked": False,
+        "cohesion_profile": cohesion_profile,
         "qr_invite": qr_invite,
         "duration_s": duration_s,
         "created_at": now_iso,
@@ -1299,7 +1417,9 @@ async def join_convoy_room_by_code(
     )
 
     is_leader = account.uid == room_doc.get("owner_uid")
-    role = "leader" if is_leader else "member"
+    requested_role = str(body.get("role") or "").strip().lower()
+    as_observer = bool(body.get("as_observer")) or requested_role == "observer"
+    role = "leader" if is_leader else ("observer" if as_observer else "member")
     now = datetime.now(UTC)
 
     vehicle_entry = {
@@ -1358,6 +1478,7 @@ async def join_convoy_room_by_code(
         "owner_uid": updated_doc.get("owner_uid"),
         "is_leader": is_leader,
         "locked": is_locked,
+        "cohesion_profile": _normalize_cohesion_profile(updated_doc.get("cohesion_profile")),
         "qr_invite": qr_invite,
         "duration_s": duration_s,
         "start_date": updated_doc.get("start_date") or updated_doc.get("scheduled_at"),
@@ -1532,15 +1653,13 @@ async def get_convoy_room_state(
     for p in participants:
         p["last_telemetry"] = latest_positions.get(p["uid"])
 
-    recent_alerts = (
+    recent_alerts_raw = (
         await db_mod.alerts.find({"room_name": room_name}, {"_id": 0})
         .sort("ts", -1)
         .limit(20)
         .to_list(length=20)
     )
-    for a in recent_alerts:
-        if isinstance(a.get("inserted_at"), datetime):
-            a["inserted_at"] = a["inserted_at"].isoformat()
+    recent_alerts = [_sanitize_alert_doc_for_api(a) for a in recent_alerts_raw]
 
     planned_route = list(room_doc.get("planned_route") or [])
     checklist = _normalize_checklist(room_doc.get("checklist"), created_at_iso)
@@ -1553,6 +1672,7 @@ async def get_convoy_room_state(
         "is_leader": account.uid == room_doc.get("owner_uid"),
         "finished": finished,
         "locked": bool(room_doc.get("locked")),
+        "cohesion_profile": _normalize_cohesion_profile(room_doc.get("cohesion_profile")),
         "qr_version": int(room_doc.get("qr_version") or 1),
         "created_at": created_at_iso,
         "start_date": _to_iso_utc(room_doc.get("start_date") or room_doc.get("scheduled_at"))
@@ -1632,6 +1752,12 @@ async def update_convoy_room_plan(
         updates["planned_route"] = planned_route
         updates["planned_distance_km"] = _compute_route_distance_km(planned_route)
 
+    if "cohesion_profile" in body and body.get("cohesion_profile") is not None:
+        updates["cohesion_profile"] = _normalize_cohesion_profile(
+            body.get("cohesion_profile"),
+            strict=True,
+        )
+
     await db_mod.rooms.update_one(
         {"room_name": room_doc["room_name"]},
         {"$set": updates},
@@ -1648,6 +1774,7 @@ async def update_convoy_room_plan(
         "planned_distance_km": float(
             updated.get("planned_distance_km") or _compute_route_distance_km(route)
         ),
+        "cohesion_profile": _normalize_cohesion_profile(updated.get("cohesion_profile")),
     }
 
 
@@ -2102,15 +2229,35 @@ async def trigger_convoy_sos(
         )
         return {"room_name": room_name, "uid": account.uid, "active_alert": None}
 
-    message = (
-        str(body.get("message")).strip()[:200]
-        if body.get("message")
-        else f"SOS déclenché par {account.display_name}"
-    )
+    source = _normalize_sos_source(body.get("source"))
+    raw_g_force = body.get("g_force")
+    g_force: float | None = None
+    if raw_g_force is not None:
+        if isinstance(raw_g_force, bool) or not isinstance(raw_g_force, (int, float)):
+            raise HTTPException(status_code=422, detail="g_force doit être un nombre valide.")
+        g_force = round(float(raw_g_force), 2)
+
+    human_name = _resolve_pilot_human_name(account, room_doc)
+    raw_msg = body.get("message")
+    if raw_msg and str(raw_msg).strip():
+        message = _sanitize_alert_text(str(raw_msg), uid=account.uid, replacement=human_name)
+    elif source == "auto_crash":
+        message = (
+            f"Choc détecté automatiquement ({g_force:.1f}G) — {human_name}"
+            if g_force is not None
+            else f"Choc détecté automatiquement — {human_name}"
+        )
+    elif source == "inactivity":
+        message = f"Alerte inactivité détectée — {human_name}"
+    else:
+        message = f"SOS déclenché par {human_name}"
+
     lat = body.get("lat")
     lng = body.get("lng")
     alert_payload = {
         "type": alert_type.upper(),
+        "source": source,
+        "g_force": g_force,
         "message": message,
         "lat": float(lat) if isinstance(lat, (int, float)) else None,
         "lng": float(lng) if isinstance(lng, (int, float)) else None,
@@ -2118,8 +2265,11 @@ async def trigger_convoy_sos(
     }
     alert_doc = {
         "room_name": room_name,
-        "participant": account.uid,
+        "participant": human_name,
+        "participant_uid": account.uid,
         "type": f"CONVOY_{alert_type.upper()}",
+        "source": source,
+        "g_force": g_force,
         "value": 1.0,
         "message": message,
         "lat": alert_payload["lat"],
@@ -2148,21 +2298,106 @@ async def trigger_convoy_sos(
         },
     )
     await db_mod.alerts.insert_one(dict(alert_doc))
+
+    is_auto_crash = alert_type == "sos" and source == "auto_crash"
+    if is_auto_crash:
+        push_title = f"🚨 CHOC DÉTECTÉ — {human_name}"
+        push_body = (
+            message
+            if (g_force is None or f"{g_force:.1f}" in message or "g)" in message.lower())
+            else f"{message} ({g_force:.1f}G)"
+        )
+    else:
+        push_title = f"SOS — {human_name}"
+        push_body = message
+
+    push_data: dict[str, Any] = {
+        "event": "convoy_sos",
+        "source": source,
+        "room_name": room_name,
+        "access_code": str(_extract_access_code(room_doc) or ""),
+        "alert_type": alert_type.upper(),
+        "pilot_name": human_name,
+    }
+    if g_force is not None:
+        push_data["g_force"] = str(g_force)
+
     await notify_convoy_participants(
         room_doc,
         exclude_uid=account.uid,
-        title=f"SOS — {account.display_name}",
-        body=message,
-        data={
-            "event": "convoy_sos",
-            "room_name": room_name,
-            "access_code": str(_extract_access_code(room_doc) or ""),
-            "alert_type": alert_type.upper(),
-            "uid": account.uid,
-        },
+        title=push_title,
+        body=push_body,
+        data=push_data,
         high_priority=True,
     )
     return {"room_name": room_name, "uid": account.uid, "active_alert": alert_payload}
+
+
+@router.post("/v1/convoy/rooms/{code_or_room_name}/share-link")
+@router.post("/convoy/rooms/{code_or_room_name}/share-link", include_in_schema=False)
+async def create_convoy_live_share_link(
+    code_or_room_name: str,
+    account: Account = Depends(current_account),
+):
+    """Génère (ou réutilise) un lien public sécurisé de suivi temps réel (« Live Track ») pour la famille / l'assistance."""
+    room_doc = await _find_convoy_room(code_or_room_name, include_finished=True)
+    _assert_convoy_editable(room_doc)
+
+    if not can_join_room(account, room_doc):
+        raise HTTPException(status_code=403, detail="Accès refusé à ce salon.")
+
+    is_leader = account.uid == room_doc.get("owner_uid") or account.platform_admin
+    vmap = room_doc.get("vehicle_map") if isinstance(room_doc.get("vehicle_map"), dict) else {}
+    v_entry = vmap.get(account.uid) if isinstance(vmap.get(account.uid), dict) else {}
+    role = str(v_entry.get("role") or ("leader" if is_leader else "member")).strip().lower()
+
+    if role == "observer" and not is_leader:
+        raise HTTPException(
+            status_code=403,
+            detail="Les observateurs ne peuvent pas partager le lien de suivi live.",
+        )
+    if room_doc.get("locked") and not is_leader:
+        raise HTTPException(
+            status_code=403,
+            detail="Le salon est verrouillé : seul le Leader peut générer le lien de suivi.",
+        )
+
+    now = datetime.now(UTC)
+    end_dt = _parse_iso_or_date(
+        room_doc.get("end_date") or room_doc.get("scheduled_end_at"),
+        now + timedelta(hours=24),
+    )
+    default_expiry = max(now + timedelta(hours=24), end_dt + timedelta(hours=12))
+
+    existing_token = str(room_doc.get("live_share_token") or "").strip()
+    if existing_token:
+        expires_iso = (
+            _to_iso_utc(room_doc.get("live_share_expires_at"))
+            or _to_iso_utc(default_expiry)
+            or default_expiry.isoformat()
+        )
+        token = existing_token
+    else:
+        token = secrets.token_urlsafe(18)
+        expires_iso = _to_iso_utc(default_expiry) or default_expiry.isoformat()
+        await db_mod.rooms.update_one(
+            {"room_name": room_doc["room_name"]},
+            {
+                "$set": {
+                    "live_share_token": token,
+                    "live_share_created_at": now,
+                    "live_share_expires_at": default_expiry,
+                    "updated_at": now,
+                }
+            },
+        )
+
+    base_url = _live_track_base_url()
+    return {
+        "token": token,
+        "url": f"{base_url}/{token}",
+        "expires_at": expires_iso,
+    }
 
 
 def _merge_convoy_alerts(
@@ -2170,6 +2405,7 @@ def _merge_convoy_alerts(
     archived_alerts: Any,
     *,
     limit: int = 200,
+    keep_internal_uid: bool = False,
 ) -> list[dict[str, Any]]:
     """Fusionne et déduplique les alertes de `db.alerts` et de `room_state.alerts_history`."""
     merged: list[dict[str, Any]] = []
@@ -2182,10 +2418,10 @@ def _merge_convoy_alerts(
                     sources.append(item)
 
     for raw in sources:
-        item = dict(raw)
-        item.pop("_id", None)
-        if item.get("inserted_at") is not None:
-            item["inserted_at"] = _to_iso_utc(item.get("inserted_at")) or str(item.get("inserted_at"))
+        internal_uid = raw.get("participant_uid")
+        item = _sanitize_alert_doc_for_api(raw)
+        if keep_internal_uid and internal_uid:
+            item["participant_uid"] = internal_uid
         try:
             ts_val = float(item.get("ts") or 0.0)
         except (TypeError, ValueError):
@@ -2369,7 +2605,12 @@ async def _leave_convoy_room_internal(
             .limit(200)
             .to_list(length=200)
         )
-        merged_alerts = _merge_convoy_alerts(db_alerts, room_doc.get("alerts_history"), limit=200)
+        merged_alerts = _merge_convoy_alerts(
+        db_alerts,
+        room_doc.get("alerts_history"),
+        limit=200,
+        keep_internal_uid=True,
+    )
         summary["alerts_count"] = max(int(summary.get("alerts_count") or 0), len(merged_alerts))
         await db_mod.rooms.update_one(
             {"room_name": room_name},
@@ -2481,7 +2722,12 @@ async def end_convoy_room(
         .limit(200)
         .to_list(length=200)
     )
-    merged_alerts = _merge_convoy_alerts(db_alerts, room_doc.get("alerts_history"), limit=200)
+    merged_alerts = _merge_convoy_alerts(
+        db_alerts,
+        room_doc.get("alerts_history"),
+        limit=200,
+        keep_internal_uid=True,
+    )
     summary["alerts_count"] = max(int(summary.get("alerts_count") or 0), len(merged_alerts))
     await db_mod.rooms.update_one(
         {"room_name": room_name},

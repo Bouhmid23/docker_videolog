@@ -1,0 +1,1480 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#080d16" />
+  <title>Waykoo Live Track — Suivi Convoi Temps Réel</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <style>
+    :root {
+      --bg-deep: #070b13;
+      --glass-bg: rgba(11, 17, 29, 0.78);
+      --glass-bg-strong: rgba(11, 17, 29, 0.90);
+      --glass-border: rgba(255, 255, 255, 0.12);
+      --glass-border-strong: rgba(255, 255, 255, 0.2);
+      --text-primary: #f8fafc;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+      --accent-amber: #f59e0b;
+      --accent-amber-glow: rgba(245, 158, 11, 0.35);
+      --accent-emerald: #10b981;
+      --accent-cyan: #38bdf8;
+      --accent-red: #ef4444;
+      --accent-red-glow: rgba(239, 68, 68, 0.45);
+      --radius-lg: 18px;
+      --radius-md: 12px;
+      --radius-pill: 999px;
+      --shadow-float: 0 18px 48px rgba(0, 0, 0, 0.48);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      height: 100%;
+      width: 100%;
+      overflow: hidden;
+      background: var(--bg-deep);
+      color: var(--text-primary);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+
+    #map {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100dvh;
+      z-index: 1;
+    }
+
+    .glass {
+      background: var(--glass-bg);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--shadow-float);
+    }
+
+    /* ── Top HUD Bar ───────────────────────────────────────────── */
+    .top-hud {
+      position: fixed;
+      top: max(12px, env(safe-area-inset-top));
+      left: 12px;
+      right: 12px;
+      z-index: 20;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      pointer-events: none;
+    }
+
+    .hud-bar {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      border-radius: var(--radius-lg);
+      flex-wrap: wrap;
+    }
+
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+      flex: 1 1 240px;
+    }
+
+    .logo-badge {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      box-shadow: 0 6px 20px var(--accent-amber-glow);
+    }
+
+    .logo-badge svg {
+      width: 22px;
+      height: 22px;
+      color: #0b111d;
+    }
+
+    .title-wrap {
+      min-width: 0;
+    }
+
+    .title-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .convoy-title {
+      font-family: 'Space Grotesk', sans-serif;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 300px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      padding: 3px 9px;
+      border-radius: var(--radius-pill);
+      text-transform: uppercase;
+    }
+
+    .status-pill.live {
+      background: rgba(16, 185, 129, 0.16);
+      color: #34d399;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+    }
+
+    .status-pill.finished {
+      background: rgba(148, 163, 184, 0.16);
+      color: #cbd5e1;
+      border: 1px solid rgba(148, 163, 184, 0.3);
+    }
+
+    .pulse-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #10b981;
+      box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7);
+      animation: livePulse 1.8s infinite;
+    }
+
+    .meta-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 3px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      flex-wrap: wrap;
+    }
+
+    .meta-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .profile-tag {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(56, 189, 248, 0.12);
+      color: #7dd3fc;
+      border: 1px solid rgba(56, 189, 248, 0.25);
+    }
+
+    .hud-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .weather-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 11px;
+      border-radius: var(--radius-pill);
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      font-size: 12px;
+      color: var(--text-primary);
+      white-space: nowrap;
+    }
+
+    .weather-pill .sunset {
+      color: #fbbf24;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+    }
+
+    .style-switch {
+      display: inline-flex;
+      padding: 3px;
+      border-radius: var(--radius-md);
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+
+    .style-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: 9px;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+
+    .style-btn.active {
+      background: rgba(245, 158, 11, 0.22);
+      color: #fcd34d;
+      box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.45);
+    }
+
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text-primary);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 7px 12px;
+      border-radius: var(--radius-md);
+      cursor: pointer;
+      transition: background 0.18s ease, border-color 0.18s ease;
+    }
+
+    .icon-btn:hover {
+      background: rgba(255, 255, 255, 0.12);
+      border-color: rgba(255, 255, 255, 0.26);
+    }
+
+    /* ── Critical SOS Banner ───────────────────────────────────── */
+    .sos-banner {
+      pointer-events: auto;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      border-radius: var(--radius-lg);
+      background: linear-gradient(90deg, rgba(153, 27, 27, 0.92), rgba(220, 38, 38, 0.86));
+      border: 1px solid rgba(252, 165, 165, 0.55);
+      box-shadow: 0 14px 38px rgba(220, 38, 38, 0.42);
+      animation: sosBannerPulse 1.8s ease-in-out infinite;
+    }
+
+    .sos-banner.visible {
+      display: flex;
+    }
+
+    .sos-banner-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .sos-badge-crash {
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: #fef08a;
+      color: #7f1d1d;
+      margin-left: 6px;
+    }
+
+    .sos-focus-btn {
+      flex-shrink: 0;
+      border: 1px solid rgba(255, 255, 255, 0.45);
+      background: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 7px 14px;
+      border-radius: var(--radius-md);
+      cursor: pointer;
+    }
+
+    .sos-focus-btn:hover {
+      background: rgba(255, 255, 255, 0.26);
+    }
+
+    /* ── Fleet Drawer / Side Panel ─────────────────────────────── */
+    .fleet-panel {
+      position: fixed;
+      z-index: 18;
+      top: 94px;
+      right: 12px;
+      bottom: 14px;
+      width: 332px;
+      border-radius: var(--radius-lg);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), height 0.26s ease;
+    }
+
+    .drawer-handle-area {
+      display: none;
+      padding: 10px 14px 4px;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .drawer-pill {
+      width: 42px;
+      height: 4px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.26);
+      margin: 0 auto 6px;
+    }
+
+    .panel-header {
+      padding: 14px 16px 12px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .panel-title {
+      font-family: 'Space Grotesk', sans-serif;
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+      color: var(--text-primary);
+    }
+
+    .sync-label {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      color: var(--text-secondary);
+    }
+
+    .stats-strip {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      padding: 10px 14px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .stat-box {
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+      border-radius: 10px;
+      padding: 7px 8px;
+      text-align: center;
+    }
+
+    .stat-val {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .stat-lbl {
+      font-size: 10px;
+      color: var(--text-secondary);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-top: 2px;
+    }
+
+    .vehicle-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .vehicle-card {
+      width: 100%;
+      text-align: left;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 13px;
+      padding: 10px 12px;
+      color: inherit;
+      cursor: pointer;
+      transition: transform 0.14s ease, border-color 0.16s ease, background 0.16s ease;
+    }
+
+    .vehicle-card:hover {
+      background: rgba(255, 255, 255, 0.08);
+      border-color: rgba(255, 255, 255, 0.2);
+    }
+
+    .vehicle-card.following {
+      background: rgba(245, 158, 11, 0.13);
+      border-color: rgba(245, 158, 11, 0.55);
+    }
+
+    .vehicle-card.sos {
+      background: rgba(239, 68, 68, 0.18);
+      border-color: rgba(239, 68, 68, 0.72);
+    }
+
+    .vc-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .vc-id {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .slot-badge {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 7px;
+      border-radius: 7px;
+      background: rgba(56, 189, 248, 0.16);
+      color: #7dd3fc;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      flex-shrink: 0;
+    }
+
+    .slot-badge.leader {
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.28), rgba(234, 88, 12, 0.28));
+      color: #fcd34d;
+      border-color: rgba(245, 158, 11, 0.65);
+    }
+
+    .slot-badge.sos {
+      background: rgba(239, 68, 68, 0.32);
+      color: #fecaca;
+      border-color: rgba(248, 113, 113, 0.75);
+    }
+
+    .vc-name {
+      font-size: 13.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .vc-speed {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      font-weight: 600;
+      color: #e2e8f0;
+      flex-shrink: 0;
+    }
+
+    .vc-sub {
+      margin-top: 5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+
+    .vc-dist.warn { color: #fbbf24; font-weight: 600; }
+    .vc-dist.far { color: #f87171; font-weight: 700; }
+    .vc-sos-note {
+      margin-top: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #fecaca;
+      background: rgba(127, 29, 29, 0.55);
+      padding: 5px 8px;
+      border-radius: 8px;
+    }
+
+    .panel-footer {
+      padding: 12px 14px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(7, 11, 19, 0.55);
+    }
+
+    .cta-btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      width: 100%;
+      padding: 11px 14px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%);
+      color: #0b111d;
+      font-family: 'Space Grotesk', sans-serif;
+      font-size: 13.5px;
+      font-weight: 700;
+      text-decoration: none;
+      box-shadow: 0 8px 24px rgba(245, 158, 11, 0.28);
+      transition: transform 0.14s ease, filter 0.14s ease;
+    }
+
+    .cta-btn:hover {
+      filter: brightness(1.06);
+      transform: translateY(-1px);
+    }
+
+    /* ── Custom MapLibre Vehicle & Pinpoint Markers ────────────── */
+    .wk-marker {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .wk-arrow-wrap {
+      position: relative;
+      width: 42px;
+      height: 42px;
+      display: grid;
+      place-items: center;
+    }
+
+    .wk-sos-ring {
+      position: absolute;
+      inset: -8px;
+      border-radius: 50%;
+      border: 3px solid var(--accent-red);
+      background: rgba(239, 68, 68, 0.22);
+      animation: sosRing 1.4s ease-out infinite;
+    }
+
+    .wk-core {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      border: 2.5px solid #38bdf8;
+      background: rgba(11, 17, 29, 0.92);
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+      transition: transform 0.2s ease;
+    }
+
+    .wk-core.leader {
+      border-color: #f59e0b;
+      box-shadow: 0 0 18px rgba(245, 158, 11, 0.55);
+    }
+
+    .wk-core.offline {
+      border-color: #64748b;
+      opacity: 0.72;
+    }
+
+    .wk-core.sos {
+      border-color: #ef4444;
+      background: #991b1b;
+      box-shadow: 0 0 22px rgba(239, 68, 68, 0.85);
+    }
+
+    .wk-heading-svg {
+      width: 18px;
+      height: 18px;
+      transition: transform 0.25s linear;
+    }
+
+    .wk-label {
+      margin-top: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(7, 11, 19, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      font-size: 11px;
+      font-weight: 700;
+      color: #f8fafc;
+      white-space: nowrap;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+    }
+
+    .wk-label .spd {
+      font-family: 'JetBrains Mono', monospace;
+      color: #38bdf8;
+      margin-left: 4px;
+      font-weight: 600;
+    }
+
+    .wk-label.leader .spd { color: #fbbf24; }
+    .wk-label.sos {
+      background: #991b1b;
+      border-color: #fca5a5;
+    }
+
+    .wk-wp-marker {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: rgba(15, 23, 42, 0.92);
+      border: 2px solid #f59e0b;
+      color: #fcd34d;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      font-weight: 700;
+      display: grid;
+      place-items: center;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+    }
+
+    .wk-wp-substep {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #fbbf24;
+      border: 2px solid #0b111d;
+    }
+
+    .wk-pin-marker {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 8px;
+      border-radius: 999px;
+      background: rgba(11, 17, 29, 0.9);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      font-size: 11px;
+      font-weight: 600;
+      color: #f8fafc;
+      white-space: nowrap;
+      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.48);
+    }
+
+    .wk-pin-marker.danger {
+      background: rgba(127, 29, 29, 0.92);
+      border-color: rgba(248, 113, 113, 0.7);
+      color: #fecaca;
+    }
+
+    .wk-pin-marker.bivouac {
+      border-color: rgba(52, 211, 153, 0.6);
+    }
+
+    .wk-pin-marker.fuel, .wk-pin-marker.carburant {
+      border-color: rgba(251, 191, 36, 0.65);
+    }
+
+    /* ── Overlay States (Loading / 404) ────────────────────────── */
+    .state-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 40;
+      background: radial-gradient(circle at top, rgba(245, 158, 11, 0.14), rgba(7, 11, 19, 0.96) 60%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+
+    .state-overlay.hidden {
+      display: none;
+    }
+
+    .state-card {
+      max-width: 420px;
+      width: 100%;
+      border-radius: 22px;
+      padding: 28px 24px;
+      text-align: center;
+    }
+
+    .state-card h1 {
+      font-family: 'Space Grotesk', sans-serif;
+      font-size: 20px;
+      margin: 14px 0 8px;
+    }
+
+    .state-card p {
+      font-size: 14px;
+      color: var(--text-secondary);
+      line-height: 1.5;
+    }
+
+    .spinner {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      border: 3px solid rgba(245, 158, 11, 0.22);
+      border-top-color: #f59e0b;
+      margin: 0 auto;
+      animation: spin 0.9s linear infinite;
+    }
+
+    .maplibregl-popup-content {
+      background: rgba(11, 17, 29, 0.94) !important;
+      color: #f8fafc !important;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      border-radius: 12px !important;
+      padding: 10px 12px !important;
+      font-family: 'Inter', sans-serif;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55) !important;
+    }
+
+    .maplibregl-popup-tip {
+      border-top-color: rgba(11, 17, 29, 0.94) !important;
+    }
+
+    @keyframes livePulse {
+      0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7); }
+      70% { box-shadow: 0 0 0 8px rgba(16, 185, 129, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+    }
+
+    @keyframes sosRing {
+      0% { transform: scale(0.85); opacity: 0.95; }
+      100% { transform: scale(1.65); opacity: 0; }
+    }
+
+    @keyframes sosBannerPulse {
+      0%, 100% { box-shadow: 0 12px 34px rgba(220, 38, 38, 0.42); }
+      50% { box-shadow: 0 14px 44px rgba(239, 68, 68, 0.72); }
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    /* ── Responsive Mobile Drawer ──────────────────────────────── */
+    @media (max-width: 820px) {
+      .convoy-title { max-width: 190px; font-size: 15px; }
+      .hud-bar { padding: 9px 11px; gap: 8px; }
+      .weather-pill { font-size: 11px; padding: 5px 9px; }
+      .style-btn { padding: 5px 8px; font-size: 11px; }
+      .icon-btn span.btn-txt { display: none; }
+
+      .fleet-panel {
+        top: auto;
+        left: 10px;
+        right: 10px;
+        bottom: max(10px, env(safe-area-inset-bottom));
+        width: auto;
+        height: 46dvh;
+        max-height: 430px;
+      }
+
+      .fleet-panel.collapsed {
+        height: 76px;
+      }
+
+      .fleet-panel.collapsed .stats-strip,
+      .fleet-panel.collapsed .vehicle-list,
+      .fleet-panel.collapsed .panel-footer {
+        display: none;
+      }
+
+      .drawer-handle-area {
+        display: block;
+      }
+
+      .panel-header {
+        padding: 4px 14px 10px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <!-- Top Floating HUD -->
+  <header class="top-hud">
+    <div class="hud-bar glass">
+      <div class="brand-group">
+        <div class="logo-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="3 11 22 2 13 21 11 13 3 11"></polygon>
+          </svg>
+        </div>
+        <div class="title-wrap">
+          <div class="title-row">
+            <span class="convoy-title" id="convoyTitle">Waykoo Live Track</span>
+            <span class="status-pill live" id="statusPill">
+              <span class="pulse-dot" id="statusDot"></span>
+              <span id="statusText">LIVE</span>
+            </span>
+          </div>
+          <div class="meta-row">
+            <span class="meta-chip" id="activeCountLabel">0 véhicules actifs</span>
+            <span class="profile-tag" id="cohesionTag">RAID · 2.5 KM</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-controls">
+        <div class="weather-pill" id="weatherPill" style="display:none;">
+          <span id="weatherIcon">☀️</span>
+          <span id="weatherTemp">--°C</span>
+          <span id="weatherWind" style="color:var(--text-secondary);">-- km/h</span>
+          <span class="sunset" id="weatherSunset">🌇 --:--</span>
+        </div>
+
+        <div class="style-switch" role="group" aria-label="Style de carte">
+          <button class="style-btn active" data-style="dark" type="button">Sombre</button>
+          <button class="style-btn" data-style="liberty" type="button">Clair</button>
+          <button class="style-btn" data-style="satellite" type="button">Satellite</button>
+        </div>
+
+        <button class="icon-btn" id="recenterBtn" type="button" title="Recentrer tout le convoi">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M12 2v3m0 14v3M2 12h3m14 0h3"></path>
+          </svg>
+          <span class="btn-txt">Recentrer</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Critical SOS Alert Banner -->
+    <div class="sos-banner" id="sosBanner" role="alert">
+      <div class="sos-banner-left">
+        <span style="font-size:20px;">🚨</span>
+        <div style="min-width:0;">
+          <div style="font-weight:700;font-size:13.5px;" id="sosBannerTitle">ALERTE SOS ACTIVE</div>
+          <div style="font-size:12px;color:#fee2e2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" id="sosBannerMsg"></div>
+        </div>
+      </div>
+      <button class="sos-focus-btn" id="sosFocusBtn" type="button">Localiser</button>
+    </div>
+  </header>
+
+  <!-- Fleet Side Panel / Mobile Collapsible Drawer -->
+  <aside class="fleet-panel glass" id="fleetPanel">
+    <div class="drawer-handle-area" id="drawerHandle">
+      <div class="drawer-pill"></div>
+    </div>
+    <div class="panel-header">
+      <span class="panel-title">Flotte Convoi</span>
+      <span class="sync-label" id="syncLabel">Synchro…</span>
+    </div>
+    <div class="stats-strip">
+      <div class="stat-box">
+        <div class="stat-val" id="statActive">0</div>
+        <div class="stat-lbl">Actifs</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-val" id="statRouteKm">--</div>
+        <div class="stat-lbl">Tracé km</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-val" id="statSos">0</div>
+        <div class="stat-lbl">SOS</div>
+      </div>
+    </div>
+    <div class="vehicle-list" id="vehicleList"></div>
+    <div class="panel-footer">
+      <a class="cta-btn" href="https://waykoo.app" target="_blank" rel="noopener noreferrer">
+        <span>Télécharger Waykoo</span>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+          <path d="M7 17L17 7M7 7h10v10"></path>
+        </svg>
+      </a>
+    </div>
+  </aside>
+
+  <!-- Loading / Error State Overlay -->
+  <div class="state-overlay" id="stateOverlay">
+    <div class="state-card glass">
+      <div id="stateIcon"><div class="spinner"></div></div>
+      <h1 id="stateTitle">Connexion au convoi…</h1>
+      <p id="stateMessage">Récupération de la position temps réel et du tracé sécurisé Waykoo.</p>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const POLL_INTERVAL_MS = 4000;
+      const COHESION_META = {
+        urban: { label: 'URBAIN · 500 M', maxM: 500 },
+        touring: { label: 'TOURING · 1.2 KM', maxM: 1200 },
+        raid: { label: 'RAID · 2.5 KM', maxM: 2500 },
+      };
+
+      const MAP_STYLES = {
+        dark: 'https://tiles.openfreemap.org/styles/dark',
+        liberty: 'https://tiles.openfreemap.org/styles/liberty',
+        satellite: {
+          version: 8,
+          sources: {
+            esri: {
+              type: 'raster',
+              tiles: [
+                'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+              ],
+              tileSize: 256,
+              attribution: 'Tiles © Esri',
+            },
+          },
+          layers: [
+            { id: 'esri-satellite', type: 'raster', source: 'esri', minzoom: 0, maxzoom: 19 },
+          ],
+        },
+      };
+
+      function extractToken() {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('token')) return params.get('token').trim();
+        const match = window.location.pathname.match(/\/live\/([A-Za-z0-9_-]+)/);
+        return match ? match[1] : '';
+      }
+
+      const shareToken = extractToken();
+      const apiBaseOverride = new URLSearchParams(window.location.search).get('api');
+      const apiUrl = apiBaseOverride
+        ? `${apiBaseOverride.replace(/\/+$/, '')}/v1/convoy/public/live/${encodeURIComponent(shareToken)}`
+        : `/v1/convoy/public/live/${encodeURIComponent(shareToken)}`;
+
+      const state = {
+        snapshot: null,
+        styleKey: 'dark',
+        followSlot: null,
+        hasCenteredOnce: false,
+        lastWeatherAt: 0,
+        lastSosVehicle: null,
+        markers: new Map(), // slot -> { marker, el, arrowSvg, labelEl, coreEl, ringEl, curLng, curLat, curBearing, targetLng, targetLat, targetBearing, animStart }
+        staticMarkers: [],
+      };
+
+      const map = new maplibregl.Map({
+        container: 'map',
+        style: MAP_STYLES.dark,
+        center: [9.5, 33.9],
+        zoom: 6.2,
+        attributionControl: false,
+      });
+      map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-left');
+
+      map.on('style.load', () => {
+        if (state.snapshot) {
+          renderRouteLayer(state.snapshot.planned_route || []);
+        }
+      });
+
+      map.on('dragstart', () => {
+        if (state.followSlot) {
+          state.followSlot = null;
+          if (state.snapshot) renderFleetList(state.snapshot);
+        }
+      });
+
+      function escapeHtml(str) {
+        return String(str ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function haversineMeters(lat1, lng1, lat2, lng2) {
+        const R = 6371000;
+        const dLat = (lat2 - lat1) * Math.PI / 180;
+        const dLng = (lng2 - lng1) * Math.PI / 180;
+        const a = Math.sin(dLat / 2) ** 2 +
+          Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+          Math.sin(dLng / 2) ** 2;
+        return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      }
+
+      function formatDistance(m) {
+        if (m == null || Number.isNaN(m)) return '—';
+        if (m < 1000) return `${Math.round(m)} m`;
+        return `${(m / 1000).toFixed(1)} km`;
+      }
+
+      function formatAge(unixSec) {
+        if (!unixSec) return 'Pas de GPS';
+        const diff = Math.max(0, Math.floor(Date.now() / 1000 - unixSec));
+        if (diff < 10) return 'à l’instant';
+        if (diff < 60) return `il y a ${diff}s`;
+        const mins = Math.floor(diff / 60);
+        if (mins < 60) return `il y a ${mins} min`;
+        return `il y a ${Math.floor(mins / 60)}h`;
+      }
+
+      function weatherEmoji(code) {
+        if (code === 0) return '☀️';
+        if (code <= 3) return '⛅';
+        if (code <= 48) return '🌫️';
+        if (code <= 67) return '🌧️';
+        if (code <= 77) return '❄️';
+        if (code <= 82) return '🌦️';
+        return '⛈️';
+      }
+
+      async function maybeRefreshWeather(lat, lng) {
+        const now = Date.now();
+        if (now - state.lastWeatherAt < 600000) return;
+        state.lastWeatherAt = now;
+        try {
+          const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}&current=temperature_2m,wind_speed_10m,weather_code&daily=sunset&timezone=auto`;
+          const res = await fetch(url);
+          if (!res.ok) return;
+          const data = await res.json();
+          const cur = data.current || {};
+          const sunsetRaw = (data.daily && data.daily.sunset && data.daily.sunset[0]) || '';
+          const sunsetHHMM = sunsetRaw.includes('T') ? sunsetRaw.split('T')[1].slice(0, 5) : '--:--';
+          document.getElementById('weatherIcon').textContent = weatherEmoji(Number(cur.weather_code ?? 0));
+          document.getElementById('weatherTemp').textContent = `${Math.round(Number(cur.temperature_2m ?? 0))}°C`;
+          document.getElementById('weatherWind').textContent = `${Math.round(Number(cur.wind_speed_10m ?? 0))} km/h`;
+          document.getElementById('weatherSunset').textContent = `🌇 ${sunsetHHMM}`;
+          document.getElementById('weatherPill').style.display = 'inline-flex';
+        } catch (_) {
+          // Météo optionnelle
+        }
+      }
+
+      function renderRouteLayer(route) {
+        if (!map.isStyleLoaded()) return;
+        const coords = route
+          .filter(p => typeof p.lat === 'number' && typeof p.lng === 'number')
+          .map(p => [p.lng, p.lat]);
+
+        const geojson = {
+          type: 'Feature',
+          geometry: { type: 'LineString', coordinates: coords },
+        };
+
+        if (map.getSource('wk-route')) {
+          map.getSource('wk-route').setData(geojson);
+          return;
+        }
+        if (coords.length < 2) return;
+
+        map.addSource('wk-route', { type: 'geojson', data: geojson });
+        map.addLayer({
+          id: 'wk-route-glow',
+          type: 'line',
+          source: 'wk-route',
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': '#f59e0b',
+            'line-width': 8,
+            'line-opacity': 0.22,
+          },
+        });
+        map.addLayer({
+          id: 'wk-route-line',
+          type: 'line',
+          source: 'wk-route',
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': '#fbbf24',
+            'line-width': 3.2,
+            'line-dasharray': [2, 1.4],
+          },
+        });
+      }
+
+      function pinpointEmoji(kind) {
+        const k = String(kind || '').toLowerCase();
+        if (k === 'bivouac') return '⛺';
+        if (k === 'danger') return '⚠️';
+        if (k === 'fuel' || k === 'carburant') return '⛽';
+        if (k === 'water' || k === 'eau') return '💧';
+        if (k === 'photo') return '📸';
+        return '📍';
+      }
+
+      function renderStaticMarkers(route, pinpoints) {
+        state.staticMarkers.forEach(m => m.remove());
+        state.staticMarkers = [];
+
+        let stopNumber = 0;
+        route.forEach(wp => {
+          if (typeof wp.lat !== 'number' || typeof wp.lng !== 'number') return;
+          const el = document.createElement('div');
+          if (wp.is_substep) {
+            el.className = 'wk-wp-substep';
+          } else {
+            stopNumber += 1;
+            el.className = 'wk-wp-marker';
+            el.textContent = String(stopNumber);
+          }
+          const marker = new maplibregl.Marker({ element: el })
+            .setLngLat([wp.lng, wp.lat])
+            .setPopup(new maplibregl.Popup({ offset: 14 }).setHTML(
+              `<strong>${escapeHtml(wp.name || 'Étape')}</strong>`
+            ))
+            .addTo(map);
+          state.staticMarkers.push(marker);
+        });
+
+        pinpoints.forEach(pin => {
+          if (typeof pin.lat !== 'number' || typeof pin.lng !== 'number') return;
+          const el = document.createElement('div');
+          const kind = String(pin.kind || 'info').toLowerCase();
+          el.className = `wk-pin-marker ${kind}`;
+          el.innerHTML = `<span>${pinpointEmoji(kind)}</span><span>${escapeHtml(pin.label || kind)}</span>`;
+          const marker = new maplibregl.Marker({ element: el })
+            .setLngLat([pin.lng, pin.lat])
+            .addTo(map);
+          state.staticMarkers.push(marker);
+        });
+      }
+
+      function shortestAngle(fromDeg, toDeg) {
+        const diff = ((toDeg - fromDeg + 540) % 360) - 180;
+        return fromDeg + diff;
+      }
+
+      function upsertVehicleMarkers(vehicles) {
+        const presentSlots = new Set();
+        const now = performance.now();
+
+        vehicles.forEach(v => {
+          if (typeof v.lat !== 'number' || typeof v.lng !== 'number') return;
+          presentSlots.add(v.slot);
+
+          const speedText = typeof v.speed_kmh === 'number' ? `${Math.round(v.speed_kmh)} km/h` : '';
+          const bearing = typeof v.bearing_deg === 'number' ? v.bearing_deg : 0;
+          const popupHtml = `
+            <div style="min-width:165px;">
+              <div style="font-weight:700;font-size:13px;">${v.is_leader ? '👑 ' : ''}${escapeHtml(v.slot)} · ${escapeHtml(v.name)}</div>
+              ${v.vehicle_name ? `<div style="font-size:11.5px;color:#94a3b8;margin-top:2px;">${escapeHtml(v.vehicle_name)}</div>` : ''}
+              <div style="margin-top:6px;font-family:'JetBrains Mono',monospace;font-size:11.5px;color:#cbd5e1;">
+                Vitesse : ${speedText || '0 km/h'}<br/>
+                ${typeof v.altitude_m === 'number' ? `Altitude : ${Math.round(v.altitude_m)} m<br/>` : ''}
+                MAJ : ${escapeHtml(formatAge(v.updated_at))}
+              </div>
+              ${v.is_sos ? `<div style="margin-top:6px;color:#fecaca;font-weight:700;font-size:11.5px;">🚨 ${escapeHtml(v.sos_message || 'SOS ACTIF')}</div>` : ''}
+            </div>
+          `;
+
+          let entry = state.markers.get(v.slot);
+          if (!entry) {
+            const el = document.createElement('div');
+            el.className = 'wk-marker';
+            el.innerHTML = `
+              <div class="wk-arrow-wrap">
+                <div class="wk-sos-ring" style="display:none;"></div>
+                <div class="wk-core">
+                  <svg class="wk-heading-svg" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M12 2L4.5 20.3l.7.7L12 18l6.8 3 .7-.7L12 2z"></path>
+                  </svg>
+                </div>
+              </div>
+              <div class="wk-label"></div>
+            `;
+            const popup = new maplibregl.Popup({ offset: 22 }).setHTML(popupHtml);
+            const marker = new maplibregl.Marker({ element: el, anchor: 'center' })
+              .setLngLat([v.lng, v.lat])
+              .setPopup(popup)
+              .addTo(map);
+
+            entry = {
+              marker,
+              popup,
+              el,
+              ringEl: el.querySelector('.wk-sos-ring'),
+              coreEl: el.querySelector('.wk-core'),
+              arrowSvg: el.querySelector('.wk-heading-svg'),
+              labelEl: el.querySelector('.wk-label'),
+              startLng: v.lng,
+              startLat: v.lat,
+              curLng: v.lng,
+              curLat: v.lat,
+              targetLng: v.lng,
+              targetLat: v.lat,
+              startBearing: bearing,
+              curBearing: bearing,
+              targetBearing: bearing,
+              animStart: now,
+              animDur: 1,
+            };
+            state.markers.set(v.slot, entry);
+          } else {
+            entry.startLng = entry.curLng;
+            entry.startLat = entry.curLat;
+            entry.targetLng = v.lng;
+            entry.targetLat = v.lat;
+            entry.startBearing = entry.curBearing;
+            entry.targetBearing = shortestAngle(entry.curBearing, bearing);
+            entry.animStart = now;
+            entry.animDur = 1400;
+            entry.popup.setHTML(popupHtml);
+          }
+
+          entry.ringEl.style.display = v.is_sos ? 'block' : 'none';
+          entry.coreEl.className = `wk-core${v.is_sos ? ' sos' : v.is_leader ? ' leader' : !v.connected ? ' offline' : ''}`;
+          entry.arrowSvg.style.color = v.is_sos ? '#fef2f2' : v.is_leader ? '#fbbf24' : '#38bdf8';
+          entry.labelEl.className = `wk-label${v.is_sos ? ' sos' : v.is_leader ? ' leader' : ''}`;
+          entry.labelEl.innerHTML = `${v.is_leader ? '👑 ' : ''}${escapeHtml(v.name)}${speedText ? `<span class="spd">${escapeHtml(speedText)}</span>` : ''}`;
+        });
+
+        for (const [slot, entry] of state.markers.entries()) {
+          if (!presentSlots.has(slot)) {
+            entry.marker.remove();
+            state.markers.delete(slot);
+          }
+        }
+      }
+
+      function animateMarkers(now) {
+        for (const [slot, entry] of state.markers.entries()) {
+          const t = Math.min(1, (now - entry.animStart) / entry.animDur);
+          const ease = 1 - Math.pow(1 - t, 3);
+          entry.curLng = entry.startLng + (entry.targetLng - entry.startLng) * ease;
+          entry.curLat = entry.startLat + (entry.targetLat - entry.startLat) * ease;
+          entry.curBearing = entry.startBearing + (entry.targetBearing - entry.startBearing) * ease;
+          entry.marker.setLngLat([entry.curLng, entry.curLat]);
+          entry.arrowSvg.style.transform = `rotate(${entry.curBearing}deg)`;
+          if (state.followSlot === slot && t < 1) {
+            map.setCenter([entry.curLng, entry.curLat]);
+          }
+        }
+        requestAnimationFrame(animateMarkers);
+      }
+      requestAnimationFrame(animateMarkers);
+
+      function fitAllBounds(snapshot) {
+        const bounds = new maplibregl.LngLatBounds();
+        let count = 0;
+        (snapshot.vehicles || []).forEach(v => {
+          if (typeof v.lat === 'number' && typeof v.lng === 'number') {
+            bounds.extend([v.lng, v.lat]);
+            count += 1;
+          }
+        });
+        (snapshot.planned_route || []).forEach(wp => {
+          if (typeof wp.lat === 'number' && typeof wp.lng === 'number') {
+            bounds.extend([wp.lng, wp.lat]);
+            count += 1;
+          }
+        });
+        if (count === 0) return;
+        const isMobile = window.innerWidth <= 820;
+        map.fitBounds(bounds, {
+          padding: isMobile
+            ? { top: 130, bottom: 240, left: 40, right: 40 }
+            : { top: 110, bottom: 60, left: 60, right: 380 },
+          maxZoom: 14,
+          duration: 900,
+        });
+      }
+
+      function renderFleetList(snapshot) {
+        const listEl = document.getElementById('vehicleList');
+        const vehicles = snapshot.vehicles || [];
+        const leader = vehicles.find(v => v.is_leader) || vehicles[0];
+        const cohesionCfg = COHESION_META[snapshot.cohesion_profile] || COHESION_META.raid;
+
+        if (!vehicles.length) {
+          listEl.innerHTML = `<div style="padding:20px;text-align:center;color:var(--text-secondary);font-size:13px;">Aucun véhicule enregistré pour le moment.</div>`;
+          return;
+        }
+
+        listEl.innerHTML = vehicles.map(v => {
+          const hasGps = typeof v.lat === 'number' && typeof v.lng === 'number';
+          let distHtml = '<span>Leader</span>';
+          if (!v.is_leader) {
+            if (hasGps && leader && typeof leader.lat === 'number' && typeof leader.lng === 'number') {
+              const d = haversineMeters(v.lat, v.lng, leader.lat, leader.lng);
+              const cls = d > cohesionCfg.maxM ? 'far' : d > cohesionCfg.maxM * 0.7 ? 'warn' : '';
+              distHtml = `<span class="vc-dist ${cls}">Δ Leader : ${formatDistance(d)}</span>`;
+            } else {
+              distHtml = `<span>GPS en attente</span>`;
+            }
+          }
+          const isFollowing = state.followSlot === v.slot;
+          const speedLabel = typeof v.speed_kmh === 'number' ? `${Math.round(v.speed_kmh)} km/h` : '—';
+          const dotColor = v.is_sos ? '#ef4444' : v.connected ? '#10b981' : '#64748b';
+
+          return `
+            <button type="button" class="vehicle-card${isFollowing ? ' following' : ''}${v.is_sos ? ' sos' : ''}" data-slot="${escapeHtml(v.slot)}">
+              <div class="vc-top">
+                <div class="vc-id">
+                  <span class="slot-badge${v.is_sos ? ' sos' : v.is_leader ? ' leader' : ''}">${escapeHtml(v.slot)}</span>
+                  <span style="width:7px;height:7px;border-radius:50%;background:${dotColor};flex-shrink:0;"></span>
+                  <span class="vc-name">${v.is_leader ? '👑 ' : ''}${escapeHtml(v.name)}</span>
+                </div>
+                <span class="vc-speed">${escapeHtml(speedLabel)}</span>
+              </div>
+              <div class="vc-sub">
+                <span>${escapeHtml(v.vehicle_name || (isFollowing ? 'Suivi caméra actif' : formatAge(v.updated_at)))}</span>
+                ${distHtml}
+              </div>
+              ${v.is_sos ? `<div class="wk-sos-note vc-sos-note">🚨 ${v.sos_source === 'auto_crash' ? 'CHOC AUTO · ' : ''}${escapeHtml(v.sos_message || 'SOS ACTIF')}</div>` : ''}
+            </button>
+          `;
+        }).join('');
+
+        listEl.querySelectorAll('.vehicle-card').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const slot = btn.getAttribute('data-slot');
+            const v = vehicles.find(item => item.slot === slot);
+            if (!v || typeof v.lat !== 'number' || typeof v.lng !== 'number') return;
+            state.followSlot = state.followSlot === slot ? null : slot;
+            map.flyTo({ center: [v.lng, v.lat], zoom: Math.max(map.getZoom(), 13.5), duration: 750 });
+            renderFleetList(snapshot);
+          });
+        });
+      }
+
+      function renderSnapshot(snapshot) {
+        state.snapshot = snapshot;
+        document.getElementById('stateOverlay').classList.add('hidden');
+
+        document.title = `${snapshot.title || 'Convoi'} — Waykoo Live Track`;
+        document.getElementById('convoyTitle').textContent = snapshot.title || 'Convoi Waykoo';
+
+        const pill = document.getElementById('statusPill');
+        const dot = document.getElementById('statusDot');
+        const statusTxt = document.getElementById('statusText');
+        if (snapshot.finished) {
+          pill.className = 'status-pill finished';
+          dot.style.display = 'none';
+          statusTxt.textContent = 'TERMINÉ';
+        } else {
+          pill.className = 'status-pill live';
+          dot.style.display = 'inline-block';
+          statusTxt.textContent = 'LIVE';
+        }
+
+        const vehicles = snapshot.vehicles || [];
+        const activeCount = vehicles.filter(v => v.connected).length;
+        document.getElementById('activeCountLabel').textContent =
+          `${activeCount}/${vehicles.length} véhicule${vehicles.length > 1 ? 's' : ''} actif${activeCount > 1 ? 's' : ''}`;
+
+        const cohesionCfg = COHESION_META[snapshot.cohesion_profile] || COHESION_META.raid;
+        document.getElementById('cohesionTag').textContent = cohesionCfg.label;
+
+        document.getElementById('statActive').textContent = `${activeCount}/${vehicles.length}`;
+        document.getElementById('statRouteKm').textContent =
+          snapshot.planned_distance_km > 0 ? `${snapshot.planned_distance_km}` : '—';
+        document.getElementById('statSos').textContent = String(snapshot.active_sos_count || 0);
+        document.getElementById('syncLabel').textContent = new Date().toLocaleTimeString('fr-FR', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        });
+
+        // Critical SOS banner
+        const sosVehicle = vehicles.find(v => v.is_sos);
+        state.lastSosVehicle = sosVehicle || null;
+        const sosBanner = document.getElementById('sosBanner');
+        if (sosVehicle) {
+          const isCrash = sosVehicle.sos_source === 'auto_crash';
+          document.getElementById('sosBannerTitle').innerHTML =
+            `SOS ACTIF — ${escapeHtml(sosVehicle.name)} (${escapeHtml(sosVehicle.slot)})` +
+            (isCrash ? '<span class="sos-badge-crash">CHOC DÉTECTÉ</span>' : '');
+          document.getElementById('sosBannerMsg').textContent = sosVehicle.sos_message || 'Alerte d’urgence déclenchée';
+          sosBanner.classList.add('visible');
+        } else {
+          sosBanner.classList.remove('visible');
+        }
+
+        renderRouteLayer(snapshot.planned_route || []);
+        renderStaticMarkers(snapshot.planned_route || [], snapshot.pinpoints || []);
+        upsertVehicleMarkers(vehicles);
+        renderFleetList(snapshot);
+
+        // Weather lookup from first valid coordinate
+        const coordSource =
+          vehicles.find(v => typeof v.lat === 'number' && typeof v.lng === 'number') ||
+          (snapshot.planned_route || []).find(wp => typeof wp.lat === 'number' && typeof wp.lng === 'number');
+        if (coordSource) {
+          maybeRefreshWeather(coordSource.lat, coordSource.lng);
+        }
+
+        if (!state.hasCenteredOnce) {
+          fitAllBounds(snapshot);
+          state.hasCenteredOnce = true;
+        }
+      }
+
+      function showFatalError(title, message) {
+        const overlay = document.getElementById('stateOverlay');
+        overlay.classList.remove('hidden');
+        document.getElementById('stateIcon').innerHTML = '<div style="font-size:36px;">🧭</div>';
+        document.getElementById('stateTitle').textContent = title;
+        document.getElementById('stateMessage').textContent = message;
+      }
+
+      async function poll() {
+        if (!shareToken) {
+          showFatalError('Lien de suivi incomplet', 'Vérifiez l’URL partagée depuis l’application mobile Waykoo.');
+          return;
+        }
+        try {
+          const res = await fetch(apiUrl, { headers: { Accept: 'application/json' } });
+          if (res.status === 404) {
+            showFatalError('Lien introuvable ou expiré', 'Ce lien de suivi public n’existe pas ou n’est plus valide.');
+            return;
+          }
+          if (!res.ok) {
+            document.getElementById('syncLabel').textContent = `Hors-ligne (${res.status})`;
+            return;
+          }
+          const data = await res.json();
+          renderSnapshot(data);
+        } catch (_) {
+          document.getElementById('syncLabel').textContent = 'Reconnexion…';
+        }
+      }
+
+      // Controls wiring
+      document.querySelectorAll('.style-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const key = btn.getAttribute('data-style');
+          if (!key || key === state.styleKey) return;
+          state.styleKey = key;
+          document.querySelectorAll('.style-btn').forEach(b => b.classList.toggle('active', b === btn));
+          map.setStyle(MAP_STYLES[key]);
+        });
+      });
+
+      document.getElementById('recenterBtn').addEventListener('click', () => {
+        state.followSlot = null;
+        if (state.snapshot) {
+          fitAllBounds(state.snapshot);
+          renderFleetList(state.snapshot);
+        }
+      });
+
+      document.getElementById('sosFocusBtn').addEventListener('click', () => {
+        const v = state.lastSosVehicle;
+        if (v && typeof v.lat === 'number' && typeof v.lng === 'number') {
+          state.followSlot = v.slot;
+          map.flyTo({ center: [v.lng, v.lat], zoom: 15, duration: 800 });
+          if (state.snapshot) renderFleetList(state.snapshot);
+        }
+      });
+
+      document.getElementById('drawerHandle').addEventListener('click', () => {
+        document.getElementById('fleetPanel').classList.toggle('collapsed');
+      });
+
+      poll();
+      setInterval(poll, POLL_INTERVAL_MS);
+    })();
+  </script>
+</body>
+</html>

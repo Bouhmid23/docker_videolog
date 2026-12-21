@@ -28,6 +28,7 @@ async def ensure_indexes() -> None:
         await users_col.create_index("email", unique=True, sparse=True)
         await rooms.create_index("room_name", unique=True)
         await rooms.create_index("access_code", sparse=True)
+        await rooms.create_index("live_share_token", unique=True, sparse=True)
         await rooms.create_index("owner_uid")
         await rooms.create_index("participant_uids")
         await rooms.create_index("history_participant_uids")
