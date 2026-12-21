@@ -10,7 +10,7 @@ import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 
 from auth_firebase import clean_vehicle_name
 import db as db_mod
@@ -30,7 +30,9 @@ log = logging.getLogger(__name__)
 router = APIRouter(tags=["waykoo-live-track"])
 
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{12,64}$")
-_WEB_TEMPLATE_PATH = Path(__file__).resolve().parent.parent / "web" / "live_track.html"
+_WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+_WEB_TEMPLATE_PATH = _WEB_DIR / "live_track.html"
+_WEB_LOGO_PATH = _WEB_DIR / "waykoo-logo.png"
 
 
 def _public_live_rate_limit() -> int:
@@ -295,6 +297,21 @@ async def get_public_live_convoy(token: str, request: Request):
         "active_sos_count": active_sos_count,
         "server_time_ms": int(time.time() * 1000),
     }
+
+
+@router.get("/live/assets/waykoo-logo.png", include_in_schema=False)
+async def serve_live_track_logo():
+    """Sert le logo officiel Waykoo pour la page publique Live Track."""
+    if not _WEB_LOGO_PATH.is_file():
+        raise HTTPException(status_code=404, detail="Logo introuvable.")
+    return FileResponse(
+        path=_WEB_LOGO_PATH,
+        media_type="image/png",
+        headers={
+            "Cache-Control": "public, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get("/live/{token}", response_class=HTMLResponse, include_in_schema=False)

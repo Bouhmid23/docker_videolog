@@ -370,12 +370,24 @@ async def test_live_share_link_permissions_public_snapshot_zero_pii_and_html(
         assert "uid" not in v
         assert "email" not in v
 
-    # Page HTML publique /live/{token}
+    # Page HTML publique /live/{token} + logo officiel Waykoo (charte Waykoo, zéro emoji, notification de clôture)
+    import re
+
     html_res = await client.get(f"/live/{token}")
     assert html_res.status_code == 200
     assert "text/html" in (html_res.headers.get("content-type") or "")
     assert "maplibre-gl" in html_res.text
-    assert "Waykoo Live Track" in html_res.text
+    assert "/live/assets/waykoo-logo.png" in html_res.text
+    assert "#0B1220" in html_res.text
+    assert "#F97316" in html_res.text
+    assert "Session clôturée" in html_res.text
+    assert "sendBrowserNotification" in html_res.text
+    assert not re.search(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]", html_res.text), "Aucun emoji ne doit figurer dans live_track.html"
+
+    logo_res = await client.get("/live/assets/waykoo-logo.png")
+    assert logo_res.status_code == 200
+    assert "image/png" in (logo_res.headers.get("content-type") or "")
+    assert len(logo_res.content) > 1000
 
     # Après clôture du convoi : /share-link refusé (409), /public/live retourne finished=true
     end_res = await client.post(f"/v1/convoy/rooms/{code}/end", headers=h_lead)
