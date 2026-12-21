@@ -328,11 +328,18 @@ services:
       ROOM_NAMES: ${WAYKOO_DEFAULT_ROOMS:-}
       ALERT_CONVOY_SPEED_MAX: ${ALERT_CONVOY_SPEED_MAX:-110}
       ALERT_BATTERY_MIN_V: ${ALERT_BATTERY_MIN_V:-11.5}
+      RECONCILE_INTERVAL_SECONDS: ${RECONCILE_INTERVAL_SECONDS:-60}
     depends_on:
       livekit:
         condition: service_healthy
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,sys,redis; r=redis.from_url(os.environ['REDIS_URL']); sys.exit(0 if r.get('waykoo:health:telemetry-agent') else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     networks:
       - videolog
     deploy:
@@ -355,11 +362,18 @@ services:
       REDIS_URL: redis://redis:6379
       BATCH_SIZE: "50"
       FLUSH_INTERVAL: ${TELEMETRY_INTERVAL:-0.5}
+      TELEMETRY_TTL_SECONDS: ${TELEMETRY_TTL_SECONDS:-0}
     depends_on:
       mongo:
         condition: service_healthy
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,sys,redis; r=redis.from_url(os.environ['REDIS_URL']); sys.exit(0 if r.get('waykoo:health:mongo-writer') else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     networks:
       - videolog
     stop_grace_period: 20s
@@ -387,6 +401,10 @@ services:
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?}
       LIVEKIT_PUBLIC_URL: ${LIVEKIT_PUBLIC_URL:?}
+      WAYKOO_JWT_SECRET: ${WAYKOO_JWT_SECRET:-}
+      WAYKOO_ALLOW_LEGACY_LK_JWT_FALLBACK: ${WAYKOO_ALLOW_LEGACY_LK_JWT_FALLBACK:-true}
+      CONVOY_EXPIRE_GRACE_HOURS: ${CONVOY_EXPIRE_GRACE_HOURS:-2}
+      CONVOY_SWEEP_INTERVAL_SECONDS: ${CONVOY_SWEEP_INTERVAL_SECONDS:-600}
       # [DÉSACTIVÉ] Enregistrement vidéo Egress/MinIO mis de côté
       # MINIO_ENDPOINT: http://minio:9000
       # MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?}
@@ -419,6 +437,8 @@ services:
     depends_on:
       mongo:
         condition: service_healthy
+      redis:
+        condition: service_healthy
       livekit:
         condition: service_healthy
     healthcheck:
@@ -446,6 +466,12 @@ services:
     volumes:
       - ./osrm-data:/data:ro
     command: ["osrm-routed", "--algorithm", "mld", "/data/tunisia-latest.osrm"]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/5000"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     networks:
       - videolog
     deploy:

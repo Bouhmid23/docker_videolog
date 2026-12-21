@@ -410,3 +410,58 @@ async def test_livekit_webhook_publishes_room_events_and_tracks_participants(
         assert published[2][1]["count"] == 1
     finally:
         api_mod.app.state.redis = original_redis
+
+
+@pytest.mark.asyncio
+async def test_waykoo_jwt_secret_isolation_and_legacy_fallback(monkeypatch):
+    """WAYKOO_JWT_SECRET signe les nouveaux jetons tout en acceptant temporairement LIVEKIT_API_SECRET en transition."""
+    from fastapi import HTTPException
+    import auth_firebase
+
+    # 1. Émettre un jeton avec l'ancien secret LIVEKIT_API_SECRET (avant bascule WAYKOO_JWT_SECRET)
+    monkeypatch.setenv("LIVEKIT_API_SECRET", "legacy-lk-secret-1234567890")
+    monkeypatch.delenv("WAYKOO_JWT_SECRET", raising=False)
+    legacy_token = auth_firebase.issue_waykoo_guest_token(uid="guest_old", username="Ancien")
+    legacy_qr = auth_firebase.issue_waykoo_room_qr_token(room_name="waykoo-abc", access_code="ABC123")["qr_token"]
+
+    # 2. Activer WAYKOO_JWT_SECRET distinct : l'ancien jeton reste accepté tant que le fallback est actif
+    monkeypatch.setenv("WAYKOO_JWT_SECRET", "new-dedicated-waykoo-secret-9876543210")
+    monkeypatch.setenv("WAYKOO_ALLOW_LEGACY_LK_JWT_FALLBACK", "true")
+    assert auth_firebase.verify_waykoo_guest_token(legacy_token)["uid"] == "guest_old"
+    assert auth_firebase.verify_waykoo_room_qr_token(legacy_qr)["c"] == "ABC123"
+
+    # Un nouveau jeton est bien signé avec WAYKOO_JWT_SECRET (ne dépend plus du fallback)
+    new_token = auth_firebase.issue_waykoo_guest_token(uid="guest_new", username="Nouveau")
+    monkeypatch.setenv("WAYKOO_ALLOW_LEGACY_LK_JWT_FALLBACK", "false")
+    assert auth_firebase.verify_waykoo_guest_token(new_token)["uid"] == "guest_new"
+
+    with pytest.raises(HTTPException) as exc:
+        auth_firebase.verify_waykoo_guest_token(legacy_token)
+    assert exc.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_sweep_expired_convoys_closes_only_expired_rooms(client):
+    """sweep_expired_convoys clôture automatiquement les convois expirés sans toucher aux convois actifs."""
+    from datetime import UTC, datetime, timedelta
+    import routers.convoy_rooms as convoy_mod
+
+    r_exp = await client.post("/v1/convoy/rooms", json={"title": "Convoi Abandonné"})
+    r_ok = await client.post("/v1/convoy/rooms", json={"title": "Convoi En Cours"})
+    exp_room = r_exp.json()["room_name"]
+    ok_room = r_ok.json()["room_name"]
+
+    past = datetime.now(UTC) - timedelta(hours=4)
+    await db_mod.rooms.update_one(
+        {"room_name": exp_room},
+        {"$set": {"end_date": past.isoformat(), "scheduled_end_at": past.isoformat(), "count": 0}},
+    )
+
+    closed = await convoy_mod.sweep_expired_convoys()
+    assert closed == 1
+
+    exp_doc = await db_mod.rooms.find_one({"room_name": exp_room}, {"_id": 0})
+    ok_doc = await db_mod.rooms.find_one({"room_name": ok_room}, {"_id": 0})
+    assert exp_doc["finished"] is True
+    assert exp_doc["ended_reason"] == "expired"
+    assert ok_doc["finished"] is False

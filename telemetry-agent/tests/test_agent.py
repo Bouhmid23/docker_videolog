@@ -181,6 +181,8 @@ async def test_convoy_alerts_sos_speed_and_battery():
         )
         emitted_types = [call.args[4] for call in mock_emit.await_args_list]
         assert emitted_types == ["speed_max", "BATTERY_LOW", "SOS_CONVOY"]
+        sos_msg = mock_emit.await_args_list[2].args[6]
+        assert "guest_v2" not in sos_msg
 
 
 @pytest.mark.asyncio
@@ -194,10 +196,12 @@ async def test_dynamic_room_lifecycle_and_reconciliation():
 
     with patch("agent.run_room", side_effect=dummy_run_room):
         t1 = agent.start_watching_room("waykoo-dune42")
+        agent.participant_counts["__cooldown__:waykoo-dune42"] = {"u:sos": 1.0}
         assert "waykoo-dune42" in agent.active_rooms
         assert agent.start_watching_room("waykoo-dune42") is t1
         await agent.stop_watching_room("waykoo-dune42")
         assert "waykoo-dune42" not in agent.active_rooms
+        assert "__cooldown__:waykoo-dune42" not in agent.participant_counts
 
 
 @pytest.mark.asyncio

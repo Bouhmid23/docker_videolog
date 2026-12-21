@@ -17,6 +17,7 @@ from fastapi.openapi.docs import (
     get_swagger_ui_oauth2_redirect_html,
 )
 from fastapi.responses import JSONResponse
+import httpx
 import redis.asyncio as aioredis
 
 import db as db_mod
@@ -68,14 +69,41 @@ ENABLE_API_DOCS = os.environ.get("ENABLE_API_DOCS", "true").strip().lower() not 
 }
 
 
+async def _convoy_expiration_sweeper(interval_s: float) -> None:
+    """Clôture périodiquement les convois expirés en arrière-plan."""
+    await asyncio.sleep(min(30.0, interval_s))
+    while True:
+        try:
+            await convoy_rooms.sweep_expired_convoys()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logging.getLogger(__name__).warning("Convoy expiration sweep failed", exc_info=True)
+        await asyncio.sleep(interval_s)
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     redis_client = aioredis.from_url(REDIS_URL, decode_responses=True)
+    http_client = httpx.AsyncClient(timeout=8.0)
     application.state.redis = redis_client
+    application.state.http_client = http_client
     await ensure_indexes()
+
+    try:
+        sweep_interval = max(60.0, float(os.environ.get("CONVOY_SWEEP_INTERVAL_SECONDS", "600")))
+    except (TypeError, ValueError):
+        sweep_interval = 600.0
+    sweeper_task = asyncio.create_task(_convoy_expiration_sweeper(sweep_interval))
     try:
         yield
     finally:
+        sweeper_task.cancel()
+        try:
+            await sweeper_task
+        except asyncio.CancelledError:
+            pass
+        await http_client.aclose()
         await redis_client.aclose()
 
 

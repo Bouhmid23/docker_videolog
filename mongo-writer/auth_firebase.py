@@ -46,10 +46,36 @@ def clean_vehicle_name(raw: object) -> str:
     return val
 
 
-def _qr_signing_key() -> bytes:
+def _primary_jwt_secret() -> str:
+    return (
+        (os.environ.get("WAYKOO_JWT_SECRET") or "").strip()
+        or (os.environ.get("LIVEKIT_API_SECRET") or "").strip()
+        or WAYKOO_JWT_SECRET
+    )
+
+
+def _verification_jwt_secrets() -> list[str]:
+    """Retourne les clés de vérification autorisées (clé principale + repli temporaire LIVEKIT_API_SECRET)."""
+    primary = _primary_jwt_secret()
+    secrets_list = [primary]
+    allow_fallback = os.environ.get("WAYKOO_ALLOW_LEGACY_LK_JWT_FALLBACK", "true").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+    if allow_fallback:
+        lk_secret = (os.environ.get("LIVEKIT_API_SECRET") or "").strip()
+        if lk_secret and lk_secret not in secrets_list:
+            secrets_list.append(lk_secret)
+    return secrets_list
+
+
+def _qr_signing_key(secret: str | None = None) -> bytes:
     """Dérive une clé HMAC distincte pour les jetons QR afin d'isoler strictement wk1.* et wkq1.*."""
+    base = secret if secret is not None else _primary_jwt_secret()
     return hmac.new(
-        WAYKOO_JWT_SECRET.encode("utf-8"),
+        base.encode("utf-8"),
         b"waykoo-qr-invite-v1",
         hashlib.sha256,
     ).digest()
@@ -155,7 +181,7 @@ def issue_waykoo_guest_token(
         json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
     )
     sig = hmac.new(
-        WAYKOO_JWT_SECRET.encode("utf-8"),
+        _primary_jwt_secret().encode("utf-8"),
         body_b64.encode("ascii"),
         hashlib.sha256,
     ).digest()
@@ -175,11 +201,6 @@ def verify_waykoo_guest_token(token: str) -> dict | None:
             headers={"WWW-Authenticate": "Bearer"},
         )
     body_b64, sig_b64 = parts
-    expected_sig = hmac.new(
-        WAYKOO_JWT_SECRET.encode("utf-8"),
-        body_b64.encode("ascii"),
-        hashlib.sha256,
-    ).digest()
     try:
         actual_sig = _b64url_decode(sig_b64)
     except Exception as error:
@@ -188,7 +209,18 @@ def verify_waykoo_guest_token(token: str) -> dict | None:
             detail="Invalid Waykoo token signature encoding.",
             headers={"WWW-Authenticate": "Bearer"},
         ) from error
-    if not hmac.compare_digest(expected_sig, actual_sig):
+    sig_valid = any(
+        hmac.compare_digest(
+            hmac.new(
+                sec.encode("utf-8"),
+                body_b64.encode("ascii"),
+                hashlib.sha256,
+            ).digest(),
+            actual_sig,
+        )
+        for sec in _verification_jwt_secrets()
+    )
+    if not sig_valid:
         raise HTTPException(
             status_code=401,
             detail="Invalid Waykoo token signature.",
@@ -286,16 +318,22 @@ def verify_waykoo_room_qr_token(raw_qr: str) -> dict:
     if len(parts) != 2:
         raise HTTPException(status_code=401, detail="Format de jeton QR invalide.")
     body_b64, sig_b64 = parts
-    expected_sig = hmac.new(
-        _qr_signing_key(),
-        body_b64.encode("ascii"),
-        hashlib.sha256,
-    ).digest()[:16]
     try:
         actual_sig = _b64url_decode(sig_b64)
     except Exception as error:
         raise HTTPException(status_code=401, detail="Signature QR illisible.") from error
-    if not hmac.compare_digest(expected_sig, actual_sig):
+    qr_sig_valid = any(
+        hmac.compare_digest(
+            hmac.new(
+                _qr_signing_key(sec),
+                body_b64.encode("ascii"),
+                hashlib.sha256,
+            ).digest()[:16],
+            actual_sig,
+        )
+        for sec in _verification_jwt_secrets()
+    )
+    if not qr_sig_valid:
         raise HTTPException(status_code=401, detail="Signature du QR Code invalide ou falsifiée.")
     try:
         claims = json.loads(_b64url_decode(body_b64).decode("utf-8"))

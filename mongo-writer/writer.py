@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 import json
 import logging
 import os
+import time
 
 from motor.motor_asyncio import AsyncIOMotorClient
 import redis.asyncio as aioredis
@@ -175,19 +176,45 @@ async def writer():
     log.info("MongoDB OK")
     await ensure_groups(r)
 
-    ttl_days = max(1, int(os.environ.get("TELEMETRY_TTL_DAYS", "90")))
-    ttl_seconds = ttl_days * 24 * 3600
-    for target_col in (col, alerts):
+    # Politique de rétention alignée sur db.py :
+    # - `alerts` est TOUJOURS conservée de façon permanente (aucun TTL)
+    # - `telemetry` ne reçoit un TTL que si TELEMETRY_TTL_SECONDS > 0 (0 = conservation permanente)
+    try:
+        existing_alert_indexes = await alerts.index_information()
+        for idx_name, idx_meta in existing_alert_indexes.items():
+            if isinstance(idx_meta, dict) and "expireAfterSeconds" in idx_meta:
+                await alerts.drop_index(idx_name)
+                log.info("Dropped legacy TTL index '%s' on alerts collection", idx_name)
+    except Exception:
+        pass
+    try:
+        await alerts.create_index([("inserted_at", -1)])
+    except Exception:
+        pass
+
+    try:
+        ttl_seconds = int(os.environ.get("TELEMETRY_TTL_SECONDS", "0") or "0")
+    except (TypeError, ValueError):
+        ttl_seconds = 0
+    if ttl_seconds > 0:
         try:
-            await target_col.create_index("inserted_at", expireAfterSeconds=ttl_seconds)
+            await col.create_index("inserted_at", expireAfterSeconds=ttl_seconds)
         except Exception:
             try:
-                await target_col.drop_index("inserted_at_1")
-                await target_col.create_index(
-                    "inserted_at", expireAfterSeconds=ttl_seconds
-                )
+                await col.drop_index("inserted_at_1")
+                await col.create_index("inserted_at", expireAfterSeconds=ttl_seconds)
             except Exception:
                 pass
+    else:
+        try:
+            existing_tel_indexes = await col.index_information()
+            for idx_name, idx_meta in existing_tel_indexes.items():
+                if isinstance(idx_meta, dict) and "expireAfterSeconds" in idx_meta:
+                    await col.drop_index(idx_name)
+                    log.info("Dropped TTL index '%s' on telemetry (TELEMETRY_TTL_SECONDS=0)", idx_name)
+        except Exception:
+            pass
+
     try:
         await col.create_index([("room_name", 1), ("server_ts", 1)])
         await col.create_index([("room_name", 1), ("pts_ms", 1)])
@@ -202,11 +229,24 @@ async def writer():
     total = 0
     reclaim_counter = 0
     session_sync_at = 0.0
+    heartbeat_at = 0.0
 
-    log.info("Waykoo Writer démarré | batch=%d flush=%.1fs", BATCH_SIZE, FLUSH_INTERVAL)
+    log.info(
+        "Waykoo Writer démarré | batch=%d flush=%.1fs telemetry_ttl=%ds",
+        BATCH_SIZE,
+        FLUSH_INTERVAL,
+        ttl_seconds,
+    )
 
     while True:
         try:
+            loop_now = asyncio.get_event_loop().time()
+            if loop_now - heartbeat_at >= 10.0:
+                try:
+                    await r.set("waykoo:health:mongo-writer", str(int(time.time())), ex=45)
+                except Exception:
+                    pass
+                heartbeat_at = loop_now
             results = await r.xreadgroup(
                 CONSUMER_GROUP,
                 CONSUMER_NAME,

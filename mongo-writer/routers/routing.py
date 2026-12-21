@@ -11,6 +11,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 import httpx
 
 from auth_firebase import Account, current_account
+from rate_limit import enforce_rate_limit, reset_memory_rate_limits
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["waykoo-routing"])
@@ -20,13 +21,12 @@ DEFAULT_ORS_BASE_URL = "https://api.openrouteservice.org"
 MAX_MEMORY_CACHE_ENTRIES = 512
 
 _memory_cache: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
-_memory_rate_buckets: dict[str, list[float]] = {}
 
 
 def clear_routing_state() -> None:
     """Réinitialise le cache mémoire et les compteurs de débit (utile pour les tests)."""
     _memory_cache.clear()
-    _memory_rate_buckets.clear()
+    reset_memory_rate_limits()
 
 
 def _max_snap_distance_m() -> float:
@@ -297,39 +297,6 @@ def _build_off_road_response(
     }
 
 
-async def _enforce_rate_limit(uid: str, redis_client: Any) -> None:
-    limit = _rate_limit_per_min()
-    if redis_client is not None:
-        key = f"routing:rl:{uid}:{int(time.time() // 60)}"
-        try:
-            count = await redis_client.incr(key)
-            if count == 1:
-                await redis_client.expire(key, 65)
-            if count > limit:
-                raise HTTPException(
-                    status_code=429,
-                    detail="rate_limit_exceeded",
-                    headers={"Retry-After": "60"},
-                )
-            return
-        except HTTPException:
-            raise
-        except Exception as exc:
-            log.debug("Redis rate limit fallback mémoire : %s", exc)
-
-    now = time.monotonic()
-    bucket = [ts for ts in _memory_rate_buckets.get(uid, []) if (now - ts) < 60.0]
-    if len(bucket) >= limit:
-        _memory_rate_buckets[uid] = bucket
-        raise HTTPException(
-            status_code=429,
-            detail="rate_limit_exceeded",
-            headers={"Retry-After": "60"},
-        )
-    bucket.append(now)
-    _memory_rate_buckets[uid] = bucket
-
-
 async def _read_route_cache(cache_key: str, redis_client: Any) -> dict[str, Any] | None:
     if redis_client is not None:
         try:
@@ -375,6 +342,7 @@ async def _route_via_osrm(
     points: list[dict[str, float]],
     profile: str,
     max_snap_m: float,
+    http_client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
     osrm_profile = {"driving": "driving", "cycling": "cycling", "walking": "foot"}[profile]
     base_url = (os.environ.get("ROUTING_OSRM_BASE_URL") or DEFAULT_OSRM_BASE_URL).strip().rstrip("/")
@@ -388,8 +356,11 @@ async def _route_via_osrm(
         "radiuses": radiuses_str,
     }
 
-    async with httpx.AsyncClient(timeout=8.0) as client:
-        resp = await client.get(url, params=params)
+    if http_client is not None:
+        resp = await http_client.get(url, params=params)
+    else:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.get(url, params=params)
 
     try:
         data = resp.json()
@@ -520,6 +491,7 @@ async def _route_via_ors(
     profile: str,
     max_snap_m: float,
     language: str = "fr",
+    http_client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
     api_key = (os.environ.get("ROUTING_ORS_API_KEY") or "").strip()
     if not api_key:
@@ -543,8 +515,11 @@ async def _route_via_ors(
     }
     headers = {"Authorization": api_key, "Content-Type": "application/json"}
 
-    async with httpx.AsyncClient(timeout=8.0) as client:
-        resp = await client.post(url, json=payload, headers=headers)
+    if http_client is not None:
+        resp = await http_client.post(url, json=payload, headers=headers)
+    else:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.post(url, json=payload, headers=headers)
 
     try:
         data = resp.json()
@@ -668,7 +643,7 @@ async def compute_convoy_route(
     max_snap_m = _max_snap_distance_m()
     redis_client = getattr(request.app.state, "redis", None)
 
-    await _enforce_rate_limit(account.uid, redis_client)
+    await enforce_rate_limit(request, "routing", account.uid, _rate_limit_per_min())
 
     rounded_coords = ";".join(f"{pt['lat']:.4f},{pt['lng']:.4f}" for pt in points)
     cache_key = f"routing:v2:{provider}:{profile}:{language}:{int(max_snap_m)}:{rounded_coords}"
@@ -677,6 +652,7 @@ async def compute_convoy_route(
         cached_payload["cached"] = True
         return cached_payload
 
+    http_client = getattr(request.app.state, "http_client", None)
     try:
         if provider == "openrouteservice":
             result = await _route_via_ors(
@@ -684,12 +660,14 @@ async def compute_convoy_route(
                 profile=profile,
                 max_snap_m=max_snap_m,
                 language=language,
+                http_client=http_client,
             )
         else:
             result = await _route_via_osrm(
                 points=points,
                 profile=profile,
                 max_snap_m=max_snap_m,
+                http_client=http_client,
             )
     except httpx.TimeoutException as exc:
         raise HTTPException(status_code=504, detail="Délai d'attente dépassé sur le moteur de routage.") from exc

@@ -379,6 +379,24 @@ async def _reconcile_convoy_lifecycle(
     return updated
 
 
+async def sweep_expired_convoys(limit: int = 200) -> int:
+    """Clôture et archive en tâche de fond les convois expirés ou incohérents non encore fermés."""
+    cursor = db_mod.rooms.find(
+        {"mode": "convoy", "finished": {"$ne": True}},
+        {"_id": 0},
+    ).limit(limit)
+    docs = await cursor.to_list(length=limit)
+    closed_count = 0
+    now = datetime.now(UTC)
+    for doc in docs:
+        updated = await _reconcile_convoy_lifecycle(doc, now=now)
+        if bool(updated.get("finished")):
+            closed_count += 1
+    if closed_count:
+        log.info("Sweep convois expirés : %d convoi(s) clôturé(s) et archivé(s)", closed_count)
+    return closed_count
+
+
 def _assert_convoy_editable(room_doc: dict[str, Any]) -> None:
     """Refuse toute écriture sur un convoi déjà clôturé avec HTTP 409 `convoy_finished`."""
     if _is_convoy_finished(room_doc):

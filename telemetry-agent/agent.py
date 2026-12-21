@@ -46,6 +46,7 @@ UINT32_MODULUS = 1 << 32
 ALERT_CONVOY_SPEED_MAX = float(os.environ.get("ALERT_CONVOY_SPEED_MAX", "110"))
 ALERT_BATTERY_MIN_V = float(os.environ.get("ALERT_BATTERY_MIN_V", "11.5"))
 ALERT_COOLDOWN_SECONDS = float(os.environ.get("ALERT_COOLDOWN_SECONDS", "30"))
+RECONCILE_INTERVAL_SECONDS = max(15.0, float(os.environ.get("RECONCILE_INTERVAL_SECONDS", "60")))
 
 redis_client: aioredis.Redis | None = None
 session_starts: dict[str, float] = {}
@@ -396,6 +397,13 @@ async def maybe_emit_alerts(
 
     if str(event.get("sos", "")).lower() == "true":
         if _can_emit_alert(room_name, identity, "sos_convoy"):
+            id_lower = str(identity or "").strip().lower()
+            is_tech_id = not id_lower or id_lower.startswith(("google_", "guest_", "firebase_", "deleted_"))
+            sos_msg = (
+                "Alerte SOS émise par un véhicule du convoi"
+                if is_tech_id
+                else f"Alerte SOS émise par {identity}"
+            )
             await emit_alert(
                 room_name,
                 identity,
@@ -403,7 +411,7 @@ async def maybe_emit_alerts(
                 client_ts,
                 "SOS_CONVOY",
                 1,
-                f"Alerte SOS émise par {identity}",
+                sos_msg,
                 threshold=1,
             )
 
@@ -516,6 +524,7 @@ async def stop_watching_room(room_name: str):
     if clean_name not in active_rooms:
         session_starts.pop(clean_name, None)
         participant_counts.pop(clean_name, None)
+        participant_counts.pop(f"__cooldown__:{clean_name}", None)
     log.info("État nettoyé pour le salon '%s'", clean_name)
 
 
@@ -645,14 +654,40 @@ async def listen_room_events():
                     pass
 
 
+async def periodic_maintenance_loop():
+    """Maintient le heartbeat Redis (healthcheck Docker) et réconcilie périodiquement les salons LiveKit."""
+    last_reconcile = time.monotonic()
+    while True:
+        try:
+            if redis_client is not None:
+                await redis_client.set(
+                    "waykoo:health:telemetry-agent",
+                    str(int(time.time())),
+                    ex=60,
+                )
+            now_mono = time.monotonic()
+            if (now_mono - last_reconcile) >= RECONCILE_INTERVAL_SECONDS:
+                await reconcile_active_rooms()
+                last_reconcile = now_mono
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.debug("periodic_maintenance_loop: %s", exc)
+        await asyncio.sleep(15)
+
+
 async def main():
     await connect_redis()
     await reconcile_active_rooms()
     listener_task = asyncio.create_task(listen_room_events(), name="redis:room:events")
+    maint_task = asyncio.create_task(periodic_maintenance_loop(), name="maintenance")
     log.info("Waykoo Telemetry Agent actif. Salons suivis : %s", list(active_rooms.keys()))
     try:
-        await listener_task
+        await asyncio.gather(listener_task, maint_task)
     finally:
+        for t in (listener_task, maint_task):
+            if not t.done():
+                t.cancel()
         for room_name in list(active_rooms.keys()):
             await stop_watching_room(room_name)
         if redis_client:
