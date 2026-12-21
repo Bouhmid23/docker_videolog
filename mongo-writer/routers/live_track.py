@@ -20,6 +20,7 @@ from routers.convoy_rooms import (
     _ensure_created_at_iso,
     _is_convoy_finished,
     _normalize_cohesion_profile,
+    _reconcile_convoy_lifecycle,
     _safe_human_name,
     _sanitize_alert_text,
     _to_iso_utc,
@@ -94,6 +95,7 @@ async def get_public_live_convoy(token: str, request: Request):
     if not room_doc:
         raise HTTPException(status_code=404, detail="Lien de suivi introuvable ou expiré.")
 
+    room_doc = await _reconcile_convoy_lifecycle(room_doc)
     room_name = str(room_doc.get("room_name") or "")
     finished = _is_convoy_finished(room_doc)
     created_at_iso = _ensure_created_at_iso(room_doc)

@@ -3,6 +3,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 import json
 import logging
+import os
 import time
 from typing import Any
 
@@ -45,11 +46,25 @@ def _parse_utc_dt(val: Any) -> datetime | None:
     return None
 
 
+def _convoy_expire_grace_hours() -> float:
+    try:
+        return max(0.0, float(os.environ.get("CONVOY_EXPIRE_GRACE_HOURS", "2")))
+    except (TypeError, ValueError):
+        return 2.0
+
+
+def _has_ended_at(room_doc: dict[str, Any]) -> bool:
+    ended_at = room_doc.get("ended_at")
+    if isinstance(ended_at, str):
+        return bool(ended_at.strip())
+    return ended_at is not None
+
+
 def is_room_joinable(
     room_doc: dict[str, Any], now: datetime | None = None
 ) -> tuple[bool, str | None]:
     """Vérifie si un salon Convoi est accessible : pendant sa durée prévue OU tant que des véhicules sont connectés."""
-    if room_doc.get("finished"):
+    if room_doc.get("finished") or _has_ended_at(room_doc):
         return False, "Ce salon d'expédition est terminé."
     if int(room_doc.get("count") or 0) > 0:
         return True, None
@@ -58,8 +73,8 @@ def is_room_joinable(
     )
     if end_dt is not None:
         ref = now or datetime.now(UTC)
-        # Tolérance de 24h après la date de fin planifiée tant que le Leader n'a pas clôturé le convoi
-        if ref > (end_dt + timedelta(hours=24)):
+        grace = timedelta(hours=_convoy_expire_grace_hours())
+        if ref > (end_dt + grace):
             return (
                 False,
                 "La durée prévue du convoi est expirée et aucun participant n'est connecté.",
@@ -141,7 +156,14 @@ async def list_mobile_rooms(
     account: Account = Depends(current_account),
 ):
     """Liste les salons Convoi actifs auxquels le pilote courant participe."""
-    query: dict[str, Any] = {"finished": {"$ne": True}}
+    query: dict[str, Any] = {
+        "finished": {"$ne": True},
+        "$or": [
+            {"ended_at": {"$exists": False}},
+            {"ended_at": None},
+            {"ended_at": ""},
+        ],
+    }
     projection = {
         "_id": 0,
         "room_name": 1,
@@ -153,6 +175,8 @@ async def list_mobile_rooms(
         "count": 1,
         "recording": 1,
         "finished": 1,
+        "ended_at": 1,
+        "end_date": 1,
         "scheduled_at": 1,
         "scheduled_end_at": 1,
         "duration_s": 1,
@@ -233,7 +257,7 @@ async def livekit_webhook(request: Request):
     if event_type == "room_started":
         if room_name:
             await db_mod.rooms.update_one(
-                {"room_name": room_name},
+                {"room_name": room_name, "finished": {"$ne": True}},
                 {"$set": {"participants": [], "count": 0, "updated_at": now}},
             )
             await _publish_room_event(
@@ -252,7 +276,7 @@ async def livekit_webhook(request: Request):
             # Conserve `finished` tel quel sur un convoi Waykoo actif :
             # seul POST /v1/convoy/rooms/{code}/end (ou le départ du dernier pilote) clôture la session.
             await db_mod.rooms.update_one(
-                {"room_name": room_name},
+                {"room_name": room_name, "finished": {"$ne": True}},
                 {"$set": {"participants": [], "count": 0, "updated_at": now}},
             )
             await _publish_room_event(
@@ -269,7 +293,7 @@ async def livekit_webhook(request: Request):
     if event_type == "participant_joined":
         if room_name and identity:
             existing = await db_mod.rooms.find_one(
-                {"room_name": room_name},
+                {"room_name": room_name, "finished": {"$ne": True}},
                 {"_id": 0, "participants": 1},
             )
             if existing is not None:
@@ -278,7 +302,7 @@ async def livekit_webhook(request: Request):
                     participants.append(identity)
                 count = sum(1 for p in participants if not _is_internal_identity(str(p)))
                 await db_mod.rooms.update_one(
-                    {"room_name": room_name},
+                    {"room_name": room_name, "finished": {"$ne": True}},
                     {"$set": {"participants": participants, "count": count, "updated_at": now}},
                 )
             else:
@@ -298,7 +322,7 @@ async def livekit_webhook(request: Request):
     if event_type == "participant_left":
         if room_name and identity:
             existing = await db_mod.rooms.find_one(
-                {"room_name": room_name},
+                {"room_name": room_name, "finished": {"$ne": True}},
                 {"_id": 0, "participants": 1},
             )
             if existing is not None:
@@ -307,7 +331,7 @@ async def livekit_webhook(request: Request):
                 ]
                 count = sum(1 for p in participants if not _is_internal_identity(str(p)))
                 await db_mod.rooms.update_one(
-                    {"room_name": room_name},
+                    {"room_name": room_name, "finished": {"$ne": True}},
                     {"$set": {"participants": participants, "count": count, "updated_at": now}},
                 )
             else:

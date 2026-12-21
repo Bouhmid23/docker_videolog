@@ -391,3 +391,108 @@ async def test_live_share_link_permissions_public_snapshot_zero_pii_and_html(
     assert snap_end["ended_at"] is not None
     assert snap_end["active_sos_count"] == 0
     assert all(v["connected"] is False and v["is_sos"] is False for v in snap_end["vehicles"])
+
+
+@pytest.mark.asyncio
+async def test_expired_and_ended_convoys_auto_close_in_history_and_mobile_rooms(
+    client, monkeypatch
+):
+    """Un convoi expiré (count=0) ou avec ended_at est automatiquement clôturé dans /history, /mobile/rooms, /rooms/{code} et /public/live."""
+    from datetime import UTC, datetime, timedelta
+    from livekit import api as lkapi
+    import db as db_mod
+
+    monkeypatch.setattr(lkapi.WebhookReceiver, "receive", lambda self, body, auth: None)
+
+    # 1. Créer un convoi puis simuler une date de fin expirée (> 2h dans le passé) avec 0 participant connecté
+    res_exp = await client.post("/v1/convoy/rooms", json={"title": "Raid Expiré"})
+    assert res_exp.status_code == 200
+    exp_code = res_exp.json()["access_code"]
+    exp_room = res_exp.json()["room_name"]
+
+    share_res = await client.post(f"/v1/convoy/rooms/{exp_code}/share-link")
+    assert share_res.status_code == 200
+    exp_token = share_res.json()["token"]
+
+    past_end = datetime.now(UTC) - timedelta(hours=5)
+    await db_mod.rooms.update_one(
+        {"room_name": exp_room},
+        {
+            "$set": {
+                "end_date": past_end.isoformat(),
+                "scheduled_end_at": past_end.isoformat(),
+                "count": 0,
+            }
+        },
+    )
+
+    # 2. Créer un convoi expiré en date mais AVEC 1 participant toujours connecté -> doit rester actif
+    res_still_live = await client.post("/v1/convoy/rooms", json={"title": "Raid En Prolongation"})
+    assert res_still_live.status_code == 200
+    live_room = res_still_live.json()["room_name"]
+    await db_mod.rooms.update_one(
+        {"room_name": live_room},
+        {
+            "$set": {
+                "end_date": past_end.isoformat(),
+                "scheduled_end_at": past_end.isoformat(),
+                "count": 1,
+            }
+        },
+    )
+
+    # 3. Créer un convoi présentant un état legacy incohérent (ended_at défini mais finished=False)
+    res_legacy = await client.post("/v1/convoy/rooms", json={"title": "Raid Clôturé Legacy"})
+    assert res_legacy.status_code == 200
+    legacy_room = res_legacy.json()["room_name"]
+    await db_mod.rooms.update_one(
+        {"room_name": legacy_room},
+        {"$set": {"finished": False, "ended_at": past_end}},
+    )
+
+    # GET /v1/convoy/history auto-clôture le convoi expiré et répare le legacy, tout en gardant le convoi actif connecté
+    hist_res = await client.get("/v1/convoy/history")
+    assert hist_res.status_code == 200
+    by_room = {c["room_name"]: c for c in hist_res.json()["convoys"]}
+
+    assert by_room[exp_room]["finished"] is True
+    assert by_room[exp_room]["ended_at"] is not None
+    assert by_room[legacy_room]["finished"] is True
+    assert by_room[legacy_room]["ended_at"] is not None
+    assert by_room[live_room]["finished"] is False
+
+    # Vérifier la persistance en base MongoDB
+    exp_doc = await db_mod.rooms.find_one({"room_name": exp_room}, {"_id": 0})
+    assert exp_doc["finished"] is True
+    assert exp_doc["ended_reason"] == "expired"
+    legacy_doc = await db_mod.rooms.find_one({"room_name": legacy_room}, {"_id": 0})
+    assert legacy_doc["finished"] is True
+
+    # GET /mobile/rooms ne doit retourner QUE le convoi réellement actif
+    mob_res = await client.get("/mobile/rooms")
+    assert mob_res.status_code == 200
+    mob_rooms = {r["room_name"] for r in mob_res.json()["rooms"]}
+    assert live_room in mob_rooms
+    assert exp_room not in mob_rooms
+    assert legacy_room not in mob_rooms
+
+    # GET /public/live/{token} renvoie bien finished=True pour le convoi expiré
+    pub_res = await client.get(f"/v1/convoy/public/live/{exp_token}")
+    assert pub_res.status_code == 200
+    assert pub_res.json()["finished"] is True
+
+    # Un webhook LiveKit retardataire ne doit PAS altérer un convoi déjà terminé
+    wh_res = await client.post(
+        "/webhook/livekit",
+        json={
+            "event": "participant_joined",
+            "room": {"name": exp_room},
+            "participant": {"identity": "pilot-late"},
+        },
+        headers={"Authorization": "Bearer fake-sig"},
+    )
+    assert wh_res.status_code == 200
+    exp_doc_after = await db_mod.rooms.find_one({"room_name": exp_room}, {"_id": 0})
+    assert exp_doc_after["finished"] is True
+    assert exp_doc_after["count"] == 0
+    assert exp_doc_after["participants"] == []

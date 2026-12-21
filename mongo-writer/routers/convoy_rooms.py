@@ -297,14 +297,86 @@ def _ensure_created_at_iso(room_doc: dict[str, Any]) -> str:
     return "1970-01-01T00:00:00.000Z"
 
 
-def _is_convoy_finished(room_doc: dict[str, Any]) -> bool:
-    """Indique si le convoi est terminé (`finished` vrai ou `ended_at` renseigné)."""
+def _is_convoy_finished(room_doc: dict[str, Any], now: datetime | None = None) -> bool:
+    """Indique si le convoi est terminé (`finished` vrai, `ended_at` renseigné ou durée expirée sans participants connectés)."""
     if bool(room_doc.get("finished")):
         return True
     ended_at = room_doc.get("ended_at")
-    if isinstance(ended_at, str):
-        return bool(ended_at.strip())
-    return ended_at is not None
+    if isinstance(ended_at, str) and ended_at.strip():
+        return True
+    if ended_at is not None and not isinstance(ended_at, str):
+        return True
+    joinable, _ = is_room_joinable(room_doc, now=now)
+    return not joinable
+
+
+async def _reconcile_convoy_lifecycle(
+    room_doc: dict[str, Any],
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Clôture et archive automatiquement en base tout convoi expiré ou ayant `ended_at` sans `finished=True`."""
+    if not isinstance(room_doc, dict) or not room_doc.get("room_name"):
+        return room_doc
+
+    has_ended_at = (
+        bool(room_doc["ended_at"].strip())
+        if isinstance(room_doc.get("ended_at"), str)
+        else room_doc.get("ended_at") is not None
+    )
+    if bool(room_doc.get("finished")) and has_ended_at:
+        return room_doc
+
+    ref = now or datetime.now(UTC)
+    joinable, _ = is_room_joinable(room_doc, now=ref)
+    if not bool(room_doc.get("finished")) and not has_ended_at and joinable:
+        return room_doc
+
+    room_name = str(room_doc["room_name"])
+    if has_ended_at:
+        ended_at_val = room_doc.get("ended_at")
+        ended_reason = room_doc.get("ended_reason") or "closed"
+    else:
+        end_dt = _parse_iso_or_date(
+            room_doc.get("end_date") or room_doc.get("scheduled_end_at"),
+            ref,
+        )
+        ended_at_val = end_dt if end_dt <= ref else ref
+        ended_reason = "expired" if not bool(room_doc.get("finished")) else (
+            room_doc.get("ended_reason") or "closed"
+        )
+
+    set_fields: dict[str, Any] = {
+        "finished": True,
+        "ended_at": ended_at_val,
+        "ended_reason": ended_reason,
+        "count": 0,
+        "participants": [],
+        "recording": False,
+        "updated_at": ref,
+    }
+
+    if not isinstance(room_doc.get("summary"), dict):
+        summary, _ = await _compute_convoy_summary_and_tracks(room_doc, include_tracks=False)
+        db_alerts = (
+            await db_mod.alerts.find({"room_name": room_name}, {"_id": 0})
+            .sort("ts", -1)
+            .limit(200)
+            .to_list(length=200)
+        )
+        merged_alerts = _merge_convoy_alerts(
+            db_alerts,
+            room_doc.get("alerts_history"),
+            limit=200,
+            keep_internal_uid=True,
+        )
+        summary["alerts_count"] = max(int(summary.get("alerts_count") or 0), len(merged_alerts))
+        set_fields["summary"] = summary
+        set_fields["alerts_history"] = merged_alerts
+
+    await db_mod.rooms.update_one({"room_name": room_name}, {"$set": set_fields})
+    updated = dict(room_doc)
+    updated.update(set_fields)
+    return updated
 
 
 def _assert_convoy_editable(room_doc: dict[str, Any]) -> None:
@@ -1387,6 +1459,7 @@ async def join_convoy_room_by_code(
 
     joinable, reason = is_room_joinable(room_doc)
     if not joinable:
+        await _reconcile_convoy_lifecycle(room_doc)
         raise HTTPException(status_code=410, detail=reason or "Ce salon est expiré.")
 
     already_member = (
@@ -1509,6 +1582,7 @@ async def get_convoy_room_qr_invite(
         raise HTTPException(status_code=403, detail="Accès refusé à ce salon.")
     joinable, reason = is_room_joinable(room_doc)
     if not joinable:
+        await _reconcile_convoy_lifecycle(room_doc)
         raise HTTPException(status_code=410, detail=reason or "Ce salon est expiré.")
     if room_doc.get("locked"):
         raise HTTPException(
@@ -1607,6 +1681,7 @@ async def get_convoy_room_state(
             detail="Vous devez d'abord rejoindre ce salon avec son code d'accès.",
         )
 
+    room_doc = await _reconcile_convoy_lifecycle(room_doc)
     room_name = room_doc["room_name"]
     finished = _is_convoy_finished(room_doc)
     created_at_iso = _ensure_created_at_iso(room_doc)
@@ -2790,7 +2865,8 @@ async def list_convoy_history(
     )
 
     convoys: list[dict[str, Any]] = []
-    for doc in docs:
+    for raw_doc in docs:
+        doc = await _reconcile_convoy_lifecycle(raw_doc)
         participants = _serialize_participants(doc, use_history=True)
         created_at_iso = _ensure_created_at_iso(doc)
         ended_at_iso = _to_iso_utc(doc.get("ended_at"))
@@ -2890,6 +2966,7 @@ async def get_convoy_room_summary(
     if not can_join_room(account, room_doc):
         raise HTTPException(status_code=403, detail="Accès refusé à ce convoi.")
 
+    room_doc = await _reconcile_convoy_lifecycle(room_doc)
     room_name = room_doc["room_name"]
     created_at_iso = _ensure_created_at_iso(room_doc)
     ended_at_iso = _to_iso_utc(room_doc.get("ended_at"))
