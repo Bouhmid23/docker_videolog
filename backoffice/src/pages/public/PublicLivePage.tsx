@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
-import { ActionIcon, Alert, Button, Card, Center, Container, Drawer, Grid, Group, Image, Loader, Stack, Text, Title } from "@mantine/core";
+import { ActionIcon, Alert, Badge, Box, Button, Card, Center, Container, Drawer, Grid, Group, Image, Loader, Stack, Text } from "@mantine/core";
 import { Activity, Maximize, Minimize } from "lucide-react";
 import { Room, RoomEvent, Track, type RemoteTrack } from "livekit-client";
 import { LiveTrackMap } from "../../components/analysis/LiveTrackMap";
@@ -64,16 +64,29 @@ export function PublicLivePage() {
   }
 
   return (
-    <Container size="lg" py="md">
-      <Group gap={10} mb="md">
-        <Image src="/logo.png" alt="VideoLog" h={30} w="auto" />
-        <Text className="vl-display" fw={700} size="lg" c="#eef2f6">
-          VIDEOLOG
-        </Text>
-      </Group>
-      <Title order={2} mb="md">
-        {session.title || "VideoLog en direct"}
-      </Title>
+    <>
+      {/* Même en-tête que le back-office. Le bouton « Données » se pose à droite. */}
+      <Box
+        component="header"
+        className="vl-header-glass"
+        h={60}
+        px="md"
+        pr={{ base: 74, xs: 140 }}
+        style={{ position: "sticky", top: 0, zIndex: 50, borderBottom: "1px solid var(--mantine-color-default-border)" }}
+      >
+        <Group h="100%" gap={10} wrap="nowrap">
+          <Image src="/logo.png" alt="VideoLog" h={30} w="auto" />
+          <Text className="vl-display" fw={700} size="lg" c="#eef2f6">
+            VIDEOLOG
+          </Text>
+          {session.title && (
+            <Badge variant="light" color="cyan" style={{ minWidth: 0 }}>
+              {session.title}
+            </Badge>
+          )}
+        </Group>
+      </Box>
+      <Container size="lg" py="md">
       {live ? (
         <LiveView api={api} athleteUid={session.athlete_uid ?? ""} workout={session.workout ?? null} />
       ) : (
@@ -85,7 +98,8 @@ export function PublicLivePage() {
               : "Ce lien n'est plus valide."}
         </Alert>
       )}
-    </Container>
+      </Container>
+    </>
   );
 }
 
@@ -259,11 +273,15 @@ function LiveView({ api, athleteUid, workout }: { api: string; athleteUid: strin
       </Grid>
       <Button
         variant="default"
-        leftSection={<Activity size={16} />}
+        aria-label="Données"
+        px="sm"
         onClick={() => setDataOpen((v) => !v)}
-        style={{ position: "fixed", top: 14, right: 14, zIndex: 100 }}
+        style={{ position: "fixed", top: 12, right: 14, zIndex: 100 }}
       >
-        Données
+        <Activity size={16} />
+        <Box component="span" visibleFrom="xs" ml={8}>
+          Données
+        </Box>
       </Button>
       {/* Sans voile : la vidéo et l'avatar restent visibles pendant qu'on consulte les mesures. */}
       <Drawer
