@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
-import { Alert, Button, Card, Center, Container, Grid, Loader, Stack, Text, Title } from "@mantine/core";
+import { ActionIcon, Alert, Button, Card, Center, Container, Drawer, Grid, Loader, Stack, Text, Title } from "@mantine/core";
+import { Activity, Maximize, Minimize } from "lucide-react";
 import { Room, RoomEvent, Track, type RemoteTrack } from "livekit-client";
 import { LiveTrackMap } from "../../components/analysis/LiveTrackMap";
 import { StreamChart } from "../../components/analysis/StreamChart";
@@ -88,6 +89,31 @@ function LiveView({ api, athleteUid, workout }: { api: string; athleteUid: strin
   const avatarRef = useRef<HTMLIFrameElement>(null);
   const roomRef = useRef<Room | null>(null);
   const [soundBlocked, setSoundBlocked] = useState(false);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [dataOpen, setDataOpen] = useState(false);
+
+  // Sur grand écran la page se resserre, pour que le panneau ne cache ni la vidéo ni l'avatar.
+  useEffect(() => {
+    if (!dataOpen || !window.matchMedia("(min-width: 992px)").matches) return;
+    document.body.style.paddingRight = "440px";
+    return () => {
+      document.body.style.paddingRight = "";
+    };
+  }, [dataOpen]);
+
+  useEffect(() => {
+    const onChange = () => setFullscreen(document.fullscreenElement === boxRef.current);
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else if (boxRef.current?.requestFullscreen) void boxRef.current.requestFullscreen();
+    // Sur iPhone, seule la vidéo elle-même sait passer en plein écran.
+    else (videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null)?.webkitEnterFullscreen?.();
+  };
   const [error, setError] = useState("");
   const [points, setPoints] = useState<(TelemetryPoint & { server_ts: number })[]>([]);
 
@@ -188,13 +214,32 @@ function LiveView({ api, athleteUid, workout }: { api: string; athleteUid: strin
       )}
       <Grid gutter="md">
         <Grid.Col span={{ base: 12, md: 8 }}>
-          <video
-            ref={videoRef}
-            autoPlay
-            playsInline
-            muted
-            style={{ width: "100%", aspectRatio: "16 / 9", background: "#000", borderRadius: 8, objectFit: "contain" }}
-          />
+          <div ref={boxRef} style={{ position: "relative", background: "#000", borderRadius: fullscreen ? 0 : 8 }}>
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted
+              onDoubleClick={toggleFullscreen}
+              style={{
+                display: "block",
+                width: "100%",
+                height: fullscreen ? "100%" : undefined,
+                aspectRatio: fullscreen ? undefined : "16 / 9",
+                objectFit: "contain",
+              }}
+            />
+            <ActionIcon
+              variant="default"
+              size="lg"
+              aria-label={fullscreen ? "Quitter le plein écran" : "Plein écran"}
+              title={fullscreen ? "Quitter le plein écran" : "Plein écran"}
+              onClick={toggleFullscreen}
+              style={{ position: "absolute", right: 10, bottom: 10 }}
+            >
+              {fullscreen ? <Minimize size={18} /> : <Maximize size={18} />}
+            </ActionIcon>
+          </div>
           <audio ref={audioRef} autoPlay />
         </Grid.Col>
         <Grid.Col span={{ base: 12, md: 4 }}>
@@ -206,23 +251,46 @@ function LiveView({ api, athleteUid, workout }: { api: string; athleteUid: strin
           />
         </Grid.Col>
       </Grid>
-      <TelemetryStats closestTelemetry={last} currentTimeMs={last?.pts_ms ?? 0} />
-      {telemetry.length > 0 && (
-        <StreamChart telemetry={telemetry} currentTimeMs={-1} durationMs={last?.pts_ms ?? 0} onSeek={() => {}} live />
-      )}
-      {track.length > 0 && <LiveTrackMap track={track} />}
-      {steps.length > 0 && (
-        <Card withBorder radius="md" p="md">
-          <Text fw={600} mb="xs">
-            {workout?.title || "Séance prévue"}
-          </Text>
-          {steps.map((s, i) => (
-            <Text key={i} size="sm">
-              {s.name} · {formatPts(s.duration_s * 1000)}
-            </Text>
-          ))}
-        </Card>
-      )}
+      <Button
+        variant="default"
+        leftSection={<Activity size={16} />}
+        onClick={() => setDataOpen((v) => !v)}
+        style={{ position: "fixed", top: 14, right: 14, zIndex: 100 }}
+      >
+        Données
+      </Button>
+      {/* Sans voile : la vidéo et l'avatar restent visibles pendant qu'on consulte les mesures. */}
+      <Drawer
+        opened={dataOpen}
+        onClose={() => setDataOpen(false)}
+        position="right"
+        size="min(440px, 100%)"
+        title="Données en direct"
+        withOverlay={false}
+        closeOnClickOutside={false}
+        lockScroll={false}
+        trapFocus={false}
+      >
+        <Stack gap="md">
+          <TelemetryStats closestTelemetry={last} currentTimeMs={last?.pts_ms ?? 0} />
+          {telemetry.length > 0 && (
+            <StreamChart telemetry={telemetry} currentTimeMs={-1} durationMs={last?.pts_ms ?? 0} onSeek={() => {}} live />
+          )}
+          {track.length > 0 && <LiveTrackMap track={track} />}
+          {steps.length > 0 && (
+            <Card withBorder radius="md" p="md">
+              <Text fw={600} mb="xs">
+                {workout?.title || "Séance prévue"}
+              </Text>
+              {steps.map((s, i) => (
+                <Text key={i} size="sm">
+                  {s.name} · {formatPts(s.duration_s * 1000)}
+                </Text>
+              ))}
+            </Card>
+          )}
+        </Stack>
+      </Drawer>
     </Stack>
   );
 }
