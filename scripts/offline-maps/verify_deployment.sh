@@ -81,7 +81,13 @@ PY
 
 echo ""
 echo "=== 5. Vérification Places JSON : ${FIRST_PLACES_URL} ==="
-curl -fsSL "${FIRST_PLACES_URL}" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["schemaVersion"]==1 and isinstance(d["places"], list); print(f"OK places.json : {len(d[\"places\"])} lieux/POI")'
+PLACES_JSON="$(curl -fsSL "${FIRST_PLACES_URL}")"
+python3 - "${PLACES_JSON}" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d.get("schemaVersion") == 1 and isinstance(d.get("places"), list), "Schéma places.json invalide"
+print(f"OK places.json : {len(d['places'])} lieux/POI")
+PY
 
 echo ""
 echo "TOUTES LES VÉRIFICATIONS OFFLINE MAPS ONT RÉUSSI."
