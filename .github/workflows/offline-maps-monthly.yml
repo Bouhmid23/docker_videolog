@@ -1,0 +1,74 @@
+name: Offline Maps Monthly Build & Publish (PMTiles v3)
+
+on:
+  schedule:
+    # 1er de chaque mois à 03h00 UTC
+    - cron: "0 3 1 * *"
+  workflow_dispatch:
+    inputs:
+      countries:
+        description: "Pays à générer (séparés par des virgules ou 'all')"
+        required: true
+        default: "tunisia,algeria,morocco"
+      version:
+        description: "Version du pack (laisser vide pour YYYY.MM)"
+        required: false
+        default: ""
+      upload_r2:
+        description: "Publier vers Cloudflare R2"
+        type: boolean
+        default: true
+
+jobs:
+  build-offline-maps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install pipeline dependencies
+        run: pip install -r scripts/offline-maps/requirements.txt
+
+      - name: Resolve pack version
+        id: meta
+        shell: bash
+        run: |
+          VER="${{ github.event.inputs.version }}"
+          if [[ -z "${VER}" ]]; then
+            VER="$(date -u +%Y.%m)"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Build PMTiles v3, base pack, places.json & catalog.json
+        env:
+          OFFLINE_MAPS_PUBLIC_BASE_URL: ${{ secrets.OFFLINE_MAPS_PUBLIC_BASE_URL || 'https://maps.waykoo.app' }}
+          OFFLINE_MAPS_R2_ENDPOINT: ${{ secrets.OFFLINE_MAPS_R2_ENDPOINT }}
+          OFFLINE_MAPS_R2_BUCKET: ${{ secrets.OFFLINE_MAPS_R2_BUCKET }}
+          OFFLINE_MAPS_R2_ACCESS_KEY_ID: ${{ secrets.OFFLINE_MAPS_R2_ACCESS_KEY_ID }}
+          OFFLINE_MAPS_R2_SECRET_ACCESS_KEY: ${{ secrets.OFFLINE_MAPS_R2_SECRET_ACCESS_KEY }}
+          OFFLINE_MAPS_R2_REGION: "auto"
+        run: |
+          UPLOAD_FLAG=""
+          if [[ "${{ github.event.inputs.upload_r2 != 'false' }}" == "true" && -n "${OFFLINE_MAPS_R2_ENDPOINT}" ]]; then
+            UPLOAD_FLAG="--upload-r2"
+          fi
+          python scripts/offline-maps/build_and_publish.py \
+            --countries "${{ github.event.inputs.countries || 'tunisia,algeria,morocco' }}" \
+            --version "${{ steps.meta.outputs.version }}" \
+            --public-base-url "${OFFLINE_MAPS_PUBLIC_BASE_URL}" \
+            --output-dir "./offline-maps-dist" \
+            --work-dir "./offline-maps-work" \
+            --java-xmx "5g" \
+            ${UPLOAD_FLAG}
+
+      - name: Verify published catalog & Range 206 support
+        if: ${{ github.event.inputs.upload_r2 != 'false' && secrets.OFFLINE_MAPS_R2_ENDPOINT != '' }}
+        run: |
+          chmod +x scripts/offline-maps/verify_deployment.sh
+          ./scripts/offline-maps/verify_deployment.sh "${{ secrets.OFFLINE_MAPS_VERIFY_CATALOG_URL || 'https://api.waykoo.app/v1/offline-maps/catalog.json' }}"

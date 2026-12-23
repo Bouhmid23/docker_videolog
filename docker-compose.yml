@@ -432,8 +432,18 @@ services:
       WAYKOO_LIVE_TRACK_BASE_URL: ${WAYKOO_LIVE_TRACK_BASE_URL:-https://track.waykoo.app/live}
       CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-https://track.waykoo.app,https://waykoo.app}
       FCM_ENABLED: ${FCM_ENABLED:-true}
+      OFFLINE_MAPS_PUBLIC_BASE_URL: ${OFFLINE_MAPS_PUBLIC_BASE_URL:-}
+      OFFLINE_MAPS_CATALOG_URL: ${OFFLINE_MAPS_CATALOG_URL:-}
+      OFFLINE_MAPS_LOCAL_DIR: ${OFFLINE_MAPS_LOCAL_DIR:-}
+      OFFLINE_MAPS_CACHE_TTL_S: ${OFFLINE_MAPS_CACHE_TTL_S:-300}
+      OFFLINE_MAPS_R2_ENDPOINT: ${OFFLINE_MAPS_R2_ENDPOINT:-}
+      OFFLINE_MAPS_R2_BUCKET: ${OFFLINE_MAPS_R2_BUCKET:-}
+      OFFLINE_MAPS_R2_ACCESS_KEY_ID: ${OFFLINE_MAPS_R2_ACCESS_KEY_ID:-}
+      OFFLINE_MAPS_R2_SECRET_ACCESS_KEY: ${OFFLINE_MAPS_R2_SECRET_ACCESS_KEY:-}
+      OFFLINE_MAPS_R2_REGION: ${OFFLINE_MAPS_R2_REGION:-auto}
     volumes:
       - ${FIREBASE_SECRETS_DIR:-./secrets}:/run/secrets/firebase:ro
+      - ${OFFLINE_MAPS_HOST_DIR:-./offline-maps-data}:/data/offline-maps:ro
     depends_on:
       mongo:
         condition: service_healthy

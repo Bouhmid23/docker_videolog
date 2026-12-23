@@ -28,6 +28,7 @@ from routers import (
     live_rooms,
     live_token,
     live_track,
+    offline_maps,
     # Enregistrements vidéo Egress/MinIO mis de côté
     # recordings,
     routing,
@@ -134,6 +135,7 @@ app.include_router(convoy_rooms.router)
 app.include_router(live_rooms.router)
 app.include_router(live_token.router)
 app.include_router(live_track.router)
+app.include_router(offline_maps.router)
 # Enregistrements vidéo Egress/MinIO mis de côté
 # app.include_router(recordings.router)
 app.include_router(routing.router)
