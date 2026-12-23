@@ -276,6 +276,8 @@ interface TraineeHeaderBarProps {
   showAvatarButton?: boolean;
   avatarOpen?: boolean;
   onToggleAvatar?: () => void;
+  iaOpen?: boolean;
+  onToggleIa?: () => void;
   netListenersRef: React.MutableRefObject<
     Map<string, Set<(s: NetSample) => void>>
   >;
@@ -284,7 +286,7 @@ interface TraineeHeaderBarProps {
   >;
 }
 
-function formatRoleBadge(role?: string): string {
+export function formatRoleBadge(role?: string): string {
   if (!role) return "";
   const r = role.trim().toLowerCase();
   if (["coach", "org_owner", "org_admin", "platform_admin", "owner", "admin"].includes(r)) {
@@ -307,6 +309,8 @@ export function TraineeHeaderBar({
   showAvatarButton,
   avatarOpen,
   onToggleAvatar,
+  iaOpen,
+  onToggleIa,
   netListenersRef,
   statusListenersRef,
 }: TraineeHeaderBarProps) {
@@ -510,7 +514,7 @@ export function TraineeHeaderBar({
         <span className="tr-spacer" />
 
         <button
-          className="secondary tr-toggle"
+          className="secondary tr-toggle tr-net-toggle"
           type="button"
           aria-expanded={netOpen}
           onClick={() => {
@@ -526,6 +530,11 @@ export function TraineeHeaderBar({
           {netOpen ? "Réseau ▾" : "Réseau ▸"}
         </button>
 
+        {onToggleIa && (
+          <button className="secondary tr-toggle" type="button" aria-expanded={Boolean(iaOpen)} onClick={onToggleIa}>
+            {iaOpen ? "Coach IA ▾" : "Coach IA ▸"}
+          </button>
+        )}
         {showAvatarButton && onToggleAvatar && (
           <button
             className="secondary tr-toggle"

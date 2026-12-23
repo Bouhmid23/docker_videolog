@@ -349,6 +349,7 @@ class MarkerIn(BaseModel):
     note: str | None = Field(default=None, max_length=1000)
     category: str = Field(default="general", max_length=50)
     participant_uid: str | None = None  # sportif concerné ; vide = tout le groupe
+    recording_id: str | None = Field(default=None, max_length=128)  # vidéo sur laquelle il est posé
 
     @field_validator("label")
     @classmethod

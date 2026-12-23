@@ -41,9 +41,39 @@ ACTIVE_STATUSES = ["starting", "recording", "EGRESS_STARTING", "EGRESS_ACTIVE", 
 TERMINAL_STATUSES = ["completed", "failed", "stopped", "EGRESS_COMPLETE", "EGRESS_FAILED", "EGRESS_ABORTED"]
 
 
-def _lock_key(identity: str) -> str:
+def _lock_key(identity: str, linked_to: str | None = None) -> str:
     """Nom de champ MongoDB sûr pour verrouiller l'enregistrement d'un participant."""
-    return "recording_locks." + hashlib.sha1(identity.encode("utf-8")).hexdigest()[:16]
+    key = f"{identity}|{linked_to}" if linked_to else identity
+    return "recording_locks." + hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+
+
+async def _stop_linked_recordings(egress_id: str) -> None:
+    """Arrête la vidéo du coach quand celle du sportif à laquelle elle est liée s'arrête."""
+    from livekit import api as lkapi
+    from livekit.protocol import egress as proto_egress
+
+    active = {"linked_egress_id": egress_id, "status": {"$nin": TERMINAL_STATUSES}}
+    docs = await db_mod.recs.find(active, {"_id": 0, "egress_id": 1}).to_list(length=20)
+    for doc in docs:
+        claimed = await db_mod.recs.update_one(
+            {"egress_id": doc["egress_id"], "mobile_stop_requested_at": {"$exists": False}},
+            {"$set": {"mobile_stop_requested_at": datetime.now(UTC), "stop_reason": "linked"}},
+        )
+        if claimed.modified_count != 1:
+            continue
+        lk = None
+        try:
+            lk = lkapi.LiveKitAPI(LK_URL, LK_KEY, LK_SECRET)
+            await lk.egress.stop_egress(proto_egress.StopEgressRequest(egress_id=doc["egress_id"]))
+        except Exception:
+            log.exception("Linked Egress stop failed: %s", doc["egress_id"])
+            await db_mod.recs.update_one(
+                {"egress_id": doc["egress_id"]},
+                {"$unset": {"mobile_stop_requested_at": "", "stop_reason": ""}},
+            )
+        finally:
+            if lk:
+                await lk.aclose()
 
 
 async def _authorize_participant_recording(
@@ -69,9 +99,13 @@ async def _authorize_participant_recording(
 async def mobile_start_recording(
     room_name: str,
     participant: str,
+    linked_to: str | None = None,
     account: Account = Depends(current_account),
 ):
-    """Démarre l'enregistrement de la caméra et du micro d'un participant (identité LiveKit)."""
+    """Démarre l'enregistrement de la caméra et du micro d'un participant (identité LiveKit).
+
+    `linked_to` : le coach, pour sa propre vidéo, indique le sportif dont il a demandé l'enregistrement.
+    """
     from livekit import api as lkapi
     from livekit.protocol import egress as proto_egress
 
@@ -82,9 +116,31 @@ async def mobile_start_recording(
     room = await _authorize_participant_recording(room_name, account, identity, starting=True)
     max_duration_s = await get_max_recording_seconds(room)
 
+    link: dict = {}
+    linked_identity = (linked_to or "").strip() or None
+    if linked_identity:
+        if not can_control_recording(account, room):
+            raise HTTPException(status_code=403, detail="Réservé au coach.")
+        target = await db_mod.recs.find_one(
+            {
+                "room_name": room_name,
+                "participant_identity": linked_identity,
+                "status": {"$nin": TERMINAL_STATUSES},
+            },
+            {"_id": 0, "egress_id": 1},
+            sort=[("requested_at", -1)],
+        )
+        if not target:
+            raise HTTPException(status_code=409, detail="Le sportif n'est pas en cours d'enregistrement.")
+        link = {
+            "linked_egress_id": target["egress_id"],
+            "linked_uid": identity_uid(linked_identity),
+            "linked_identity": linked_identity,
+        }
+
     request_id = uuid.uuid4().hex
     requested_at = datetime.now(UTC)
-    lock = _lock_key(identity)
+    lock = _lock_key(identity, linked_identity)
     reservation = await db_mod.rooms.update_one(
         {
             "room_name": room_name,
@@ -103,7 +159,8 @@ async def mobile_start_recording(
         )
 
     timestamp = requested_at.strftime("%Y%m%d_%H%M%S")
-    safe_identity = hashlib.sha1(identity.encode("utf-8")).hexdigest()[:10]
+    # Un coach peut avoir une vidéo par sportif : le chemin doit les distinguer.
+    safe_identity = hashlib.sha1(f"{identity}{linked_identity or ''}".encode("utf-8")).hexdigest()[:10]
     lk = None
     egress_id = None
     try:
@@ -155,6 +212,7 @@ async def mobile_start_recording(
                     "requested_at": requested_at.isoformat(),
                     "stop_deadline_at": stop_deadline_at,
                     "max_duration_seconds": max_duration_s,
+                    **link,
                 },
                 "$setOnInsert": {"egress_id": info.egress_id, "status": status, "files": []},
             },
@@ -231,6 +289,7 @@ async def mobile_stop_recording(
         )
         lk = lkapi.LiveKitAPI(LK_URL, LK_KEY, LK_SECRET)
         info = await lk.egress.stop_egress(proto_egress.StopEgressRequest(egress_id=egress_id))
+        await _stop_linked_recordings(egress_id)
         return {
             "room_name": room_name,
             "participant": identity,
@@ -369,11 +428,13 @@ async def livekit_webhook(request: Request):
                 file_results[0].get("endedAt")
             )
         await db_mod.recs.update_one({"egress_id": egress_id}, {"$set": update}, upsert=True)
-        rec = await db_mod.recs.find_one({"egress_id": egress_id}, {"participant_identity": 1})
+        rec = await db_mod.recs.find_one(
+            {"egress_id": egress_id}, {"participant_identity": 1, "linked_identity": 1}
+        )
         if rec and rec.get("participant_identity"):
-            await db_mod.rooms.update_one(
-                {"room_name": room_name}, {"$unset": {_lock_key(rec["participant_identity"]): ""}}
-            )
+            lock = _lock_key(rec["participant_identity"], rec.get("linked_identity"))
+            await db_mod.rooms.update_one({"room_name": room_name}, {"$unset": {lock: ""}})
+        await _stop_linked_recordings(egress_id)
         if r:
             await r.publish(
                 "egress:events",

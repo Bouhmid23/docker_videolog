@@ -11,6 +11,7 @@ import type {
 } from "../types";
 import { AvatarBabylonPanel } from "./AvatarBabylonPanel";
 import { CoachIaPanel } from "./CoachIaPanel";
+import { useDrag } from "../hooks/useDrag";
 import { CoachPaletteOverlay } from "./CoachPaletteOverlay";
 import { TraineeHeaderBar } from "./TraineeHeaderBar";
 
@@ -47,6 +48,8 @@ interface ParticipantVideoCardProps {
   requestState?: "pending" | "declined" | "timeout";
   onRequestRecording?: (identity: string) => void;
   onStopRecording?: (identity: string) => void;
+  /** Mode grille : la vidéo devient une mini-fenêtre déplaçable ; le rang les empile. */
+  miniIndex?: number;
 }
 
 export function ParticipantVideoCard({
@@ -76,16 +79,26 @@ export function ParticipantVideoCard({
   requestState,
   onRequestRecording,
   onStopRecording,
+  miniIndex,
 }: ParticipantVideoCardProps) {
+  const drag = useDrag();
+  const mini = miniIndex !== undefined;
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [avatarOpen, setAvatarOpen] = useState(() => {
     try {
-      return localStorage.getItem("avatarCollapsed") !== "1";
+      return localStorage.getItem("avatarCollapsed") === "0";
     } catch {
-      return true;
+      return false;
+    }
+  });
+  const [iaOpen, setIaOpen] = useState(() => {
+    try {
+      return localStorage.getItem("coachIaOpen") === "1";
+    } catch {
+      return false;
     }
   });
 
@@ -151,7 +164,13 @@ export function ParticipantVideoCard({
   const showPanel = avatarActive && avatarOpen;
 
   return (
-    <div className={`video-card${showPanel ? "" : " avatar-off"}`}>
+    <div
+      className={`video-card${showPanel ? "" : " avatar-off"}${iaOpen ? "" : " ia-off"}${mini ? " mini" : ""}${
+        mini && drag.dragging ? " dragging" : ""
+      }`}
+      style={mini ? { ["--mini-index" as string]: miniIndex, ...drag.style } : undefined}
+      {...(mini ? drag.handlers : {})}
+    >
       <TraineeHeaderBar
         identity={identity}
         displayName={displayName}
@@ -167,6 +186,16 @@ export function ParticipantVideoCard({
           setAvatarOpen(next);
           try {
             localStorage.setItem("avatarCollapsed", next ? "0" : "1");
+          } catch {
+            // ignore
+          }
+        }}
+        iaOpen={iaOpen}
+        onToggleIa={() => {
+          const next = !iaOpen;
+          setIaOpen(next);
+          try {
+            localStorage.setItem("coachIaOpen", next ? "1" : "0");
           } catch {
             // ignore
           }
@@ -209,6 +238,7 @@ export function ParticipantVideoCard({
         </div>
       )}
 
+      {mini && <span className="mini-name">{displayName}</span>}
       <div className="vwrap">
         <div ref={stageRef} className="video-stage">
           <video ref={videoRef} autoPlay playsInline />

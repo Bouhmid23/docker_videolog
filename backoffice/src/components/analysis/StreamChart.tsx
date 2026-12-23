@@ -10,6 +10,8 @@ export interface StreamChartProps {
   currentTimeMs: number;
   durationMs: number;
   onSeek: (ptsMs: number) => void;
+  /** Suivi en direct : ajoute la cadence, sans repère de lecture ni clic. */
+  live?: boolean;
 }
 
 export function StreamChart({
@@ -17,6 +19,7 @@ export function StreamChart({
   currentTimeMs,
   durationMs,
   onSeek,
+  live = false,
 }: StreamChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const plotRef = useRef<uPlot | null>(null);
@@ -36,6 +39,8 @@ export function StreamChart({
     const xs: number[] = [];
     const speeds: (number | null)[] = [];
     const hrs: (number | null)[] = [];
+    const alts: (number | null)[] = [];
+    const cads: (number | null)[] = [];
     let maxP = hasVideoDuration ? durationMs : 5000;
 
     for (const p of sorted) {
@@ -43,13 +48,16 @@ export function StreamChart({
       xs.push(p.pts_ms / 1000);
       speeds.push(p.speed != null ? Number(p.speed) : null);
       hrs.push(p.heart_rate != null ? Number(p.heart_rate) : null);
+      alts.push(p.altitude != null ? Number(p.altitude) : null);
+      cads.push(p.cadence != null ? Number(p.cadence) : null);
     }
 
     return {
-      data: [xs, speeds, hrs] as uPlot.AlignedData,
+      data: [xs, speeds, hrs, alts, cads] as uPlot.AlignedData,
       maxPts: maxP,
     };
   }, [telemetry, durationMs]);
+  const hasAltitude = data[3].some((v) => v != null);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -74,6 +82,7 @@ export function StreamChart({
         },
         speed: { auto: true },
         hr: { auto: true },
+        alt: { auto: true },
       },
       axes: [
         {
@@ -95,6 +104,14 @@ export function StreamChart({
           grid: { show: false },
           size: 46,
         },
+        {
+          scale: "alt",
+          show: hasAltitude,
+          side: 1,
+          stroke: "#51cf66",
+          grid: { show: false },
+          size: 46,
+        },
       ],
       series: [
         {},
@@ -111,6 +128,22 @@ export function StreamChart({
           stroke: "#ff6b6b",
           width: 2,
           spanGaps: true,
+        },
+        {
+          label: "Altitude (m)",
+          scale: "alt",
+          stroke: "#51cf66",
+          width: 2,
+          spanGaps: true,
+        },
+        {
+          // Même échelle que le cardio : les deux se lisent entre 0 et 200.
+          label: "Cadence (rpm)",
+          scale: "hr",
+          stroke: "#a855f7",
+          width: 2,
+          spanGaps: true,
+          show: live,
         },
       ],
       hooks: {
@@ -168,7 +201,7 @@ export function StreamChart({
       plot.destroy();
       plotRef.current = null;
     };
-  }, [data, maxPts, telemetry.length]);
+  }, [data, maxPts, telemetry.length, hasAltitude, live]);
 
   useEffect(() => {
     if (plotRef.current) {
@@ -206,23 +239,42 @@ export function StreamChart({
               Cardio (bpm)
             </Text>
           </Group>
-          <Group gap={6}>
-            <div
-              style={{
-                width: 12,
-                height: 3,
-                backgroundColor: "#fcc419",
-                borderRadius: 2,
-              }}
-            />
-            <Text size="xs" c="dimmed">
-              Lecture
-            </Text>
-          </Group>
+          {hasAltitude && (
+            <Group gap={6}>
+              <div style={{ width: 12, height: 3, backgroundColor: "#51cf66", borderRadius: 2 }} />
+              <Text size="xs" c="dimmed">
+                Altitude (m)
+              </Text>
+            </Group>
+          )}
+          {live ? (
+            <Group gap={6}>
+              <div style={{ width: 12, height: 3, backgroundColor: "#a855f7", borderRadius: 2 }} />
+              <Text size="xs" c="dimmed">
+                Cadence (rpm)
+              </Text>
+            </Group>
+          ) : (
+            <Group gap={6}>
+              <div
+                style={{
+                  width: 12,
+                  height: 3,
+                  backgroundColor: "#fcc419",
+                  borderRadius: 2,
+                }}
+              />
+              <Text size="xs" c="dimmed">
+                Lecture
+              </Text>
+            </Group>
+          )}
         </Group>
-        <Text size="xs" c="dimmed">
-          Cliquez sur la courbe pour vous déplacer
-        </Text>
+        {!live && (
+          <Text size="xs" c="dimmed">
+            Cliquez sur la courbe pour vous déplacer
+          </Text>
+        )}
       </Group>
 
       <Paper

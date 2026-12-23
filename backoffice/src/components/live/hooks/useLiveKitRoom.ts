@@ -316,6 +316,9 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
   const requestTimersRef = useRef<Record<string, number>>({});
   const isRecording = Object.values(recordingMap).some(Boolean);
 
+  // Enregistreurs en cours : ils doivent garder accès à la caméra pendant un partage public.
+  const egressIdsRef = useRef<Set<string>>(new Set());
+
   const refreshRecordings = useCallback(async (roomName: string) => {
     const user = auth.currentUser;
     if (!user || !roomName) return;
@@ -327,7 +330,7 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
       );
       if (!res.ok) return;
       const data = (await res.json()) as {
-        recordings?: { participant_identity?: string; status?: string }[];
+        recordings?: { participant_identity?: string; status?: string; egress_id?: string }[];
       };
       const next: Record<string, boolean> = {};
       for (const r of data.recordings || []) {
@@ -338,6 +341,7 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
           )
         ) {
           next[r.participant_identity] = true;
+          if (r.egress_id) egressIdsRef.current.add(r.egress_id);
         }
       }
       setRecordingMap(next);
@@ -349,6 +353,40 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
   const setStatus = useCallback((text: string, kind: "" | "ok" | "err" = "") => {
     setStatusState({ text, kind });
   }, []);
+
+  // Sportifs à qui j'ai demandé un enregistrement : seul leur accord déclenche le mien.
+  const requestedRef = useRef<Set<string>>(new Set());
+
+  const startCoachRecording = useCallback(
+    async (athlete: string) => {
+      const me = roomRef.current?.localParticipant;
+      const roomName = activeRoomNameRef.current;
+      const user = auth.currentUser;
+      if (!me || !roomName || !user) return;
+      if (!me.isCameraEnabled) {
+        setStatus("Seul le sportif est enregistré : votre caméra est coupée.", "err");
+        return;
+      }
+      try {
+        const idToken = await user.getIdToken();
+        const query = new URLSearchParams({ participant: me.identity, linked_to: athlete });
+        const res = await fetch(
+          `/api/mobile/rooms/${encodeURIComponent(roomName)}/recording/start?${query}`,
+          { method: "POST", headers: { Authorization: `Bearer ${idToken}` } }
+        );
+        const data = (await res.json().catch(() => ({}))) as { detail?: string; egress_id?: string };
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        if (data.egress_id) egressIdsRef.current.add(data.egress_id);
+        setStatus("Votre caméra est enregistrée avec celle du sportif.", "ok");
+      } catch (e) {
+        setStatus(
+          "Votre vidéo n'est pas enregistrée : " + (e instanceof Error ? e.message : String(e)),
+          "err"
+        );
+      }
+    },
+    [setStatus]
+  );
 
   const flushDataLog = useCallback(() => {
     logTimerRef.current = 0;
@@ -737,7 +775,9 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
                 Object.fromEntries(Object.entries(m).filter(([k]) => k !== who))
               );
               void refreshRecordings(activeRoomNameRef.current);
+              if (requestedRef.current.delete(who)) void startCoachRecording(who);
             } else {
+              requestedRef.current.delete(who);
               window.clearTimeout(requestTimersRef.current[who]);
               setRecordingRequestMap((m) => ({ ...m, [who]: "declined" }));
             }
@@ -855,7 +895,7 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
         console.warn("Télémétrie illisible:", e);
       }
     },
-    [gravityAlign, handlePosture, logData, refreshRecordings, syncSoloEmitters]
+    [gravityAlign, handlePosture, logData, refreshRecordings, startCoachRecording, syncSoloEmitters]
   );
 
   const openVideoCard = useCallback(
@@ -1280,6 +1320,7 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
           destinationIdentities: [identity],
         })
         .catch((err) => console.warn("[rec] demande impossible :", err));
+      requestedRef.current.add(identity);
       setRecordingRequestMap((m) => ({ ...m, [identity]: "pending" }));
       window.clearTimeout(requestTimersRef.current[identity]);
       requestTimersRef.current[identity] = window.setTimeout(() => {
@@ -1742,6 +1783,7 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
     globalModelCurrent,
     dataLog,
     isRecording,
+    egressIdsRef,
     recordingMap,
     recordingBusyMap,
     recordingRequestMap,

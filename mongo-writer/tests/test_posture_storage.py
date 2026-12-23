@@ -74,3 +74,9 @@ async def test_failed_write_does_not_ack():
 
 def test_default_retention_is_30_days():
     assert writer.POSTURE_TTL_DAYS == 30
+
+
+def test_parse_alert_keeps_threshold():
+    base = {"room_name": "r", "participant": "u", "type": "hr_max", "value": "190", "ts": "1", "pts_ms": "0"}
+    assert writer.parse_alert("1-0", {**base, "threshold": "185"})["threshold"] == 185.0
+    assert writer.parse_alert("2-0", base)["threshold"] is None
