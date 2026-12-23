@@ -354,39 +354,22 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
     setStatusState({ text, kind });
   }, []);
 
-  // Sportifs à qui j'ai demandé un enregistrement : seul leur accord déclenche le mien.
-  const requestedRef = useRef<Set<string>>(new Set());
-
-  const startCoachRecording = useCallback(
-    async (athlete: string) => {
-      const me = roomRef.current?.localParticipant;
-      const roomName = activeRoomNameRef.current;
-      const user = auth.currentUser;
-      if (!me || !roomName || !user) return;
-      if (!me.isCameraEnabled) {
-        setStatus("Seul le sportif est enregistré : votre caméra est coupée.", "err");
-        return;
-      }
-      try {
-        const idToken = await user.getIdToken();
-        const query = new URLSearchParams({ participant: me.identity, linked_to: athlete });
-        const res = await fetch(
-          `/api/mobile/rooms/${encodeURIComponent(roomName)}/recording/start?${query}`,
-          { method: "POST", headers: { Authorization: `Bearer ${idToken}` } }
-        );
-        const data = (await res.json().catch(() => ({}))) as { detail?: string; egress_id?: string };
-        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
-        if (data.egress_id) egressIdsRef.current.add(data.egress_id);
-        setStatus("Votre caméra est enregistrée avec celle du sportif.", "ok");
-      } catch (e) {
-        setStatus(
-          "Votre vidéo n'est pas enregistrée : " + (e instanceof Error ? e.message : String(e)),
-          "err"
-        );
-      }
-    },
-    [setStatus]
-  );
+  // « Me filmer aussi » : le serveur le retient jusqu'à ce que le sportif démarre ; null annule.
+  const sendDuoRequest = useCallback(async (athlete: string, coach: string | null): Promise<boolean> => {
+    const roomName = activeRoomNameRef.current;
+    const user = auth.currentUser;
+    if (!roomName || !user) return false;
+    try {
+      const query = new URLSearchParams(coach ? { athlete, coach } : { athlete });
+      const res = await fetch(`/api/mobile/rooms/${encodeURIComponent(roomName)}/recording/duo?${query}`, {
+        method: coach ? "POST" : "DELETE",
+        headers: { Authorization: `Bearer ${await user.getIdToken()}` },
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }, []);
 
   const flushDataLog = useCallback(() => {
     logTimerRef.current = 0;
@@ -775,9 +758,8 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
                 Object.fromEntries(Object.entries(m).filter(([k]) => k !== who))
               );
               void refreshRecordings(activeRoomNameRef.current);
-              if (requestedRef.current.delete(who)) void startCoachRecording(who);
             } else {
-              requestedRef.current.delete(who);
+              void sendDuoRequest(who, null);
               window.clearTimeout(requestTimersRef.current[who]);
               setRecordingRequestMap((m) => ({ ...m, [who]: "declined" }));
             }
@@ -895,7 +877,7 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
         console.warn("Télémétrie illisible:", e);
       }
     },
-    [gravityAlign, handlePosture, logData, refreshRecordings, startCoachRecording, syncSoloEmitters]
+    [gravityAlign, handlePosture, logData, refreshRecordings, sendDuoRequest, syncSoloEmitters]
   );
 
   const openVideoCard = useCallback(
@@ -1304,9 +1286,16 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
   // Le coach ne démarre jamais une vidéo : il envoie une demande au mobile du sportif,
   // qui l'accepte (et lance lui-même l'enregistrement) ou la refuse.
   const requestRecording = useCallback(
-    (identity: string) => {
+    async (identity: string, withMe: boolean) => {
       const room = roomRef.current;
       if (!room || !identity) return;
+      // Avant d'écrire au mobile : son démarrage doit déjà trouver le choix du coach.
+      const duo = withMe && room.localParticipant.isCameraEnabled;
+      const noted = await sendDuoRequest(identity, duo ? room.localParticipant.identity : null);
+      if (duo && !noted) {
+        setStatus("Demande non envoyée : impossible de vous ajouter à la vidéo. Réessayez.", "err");
+        return;
+      }
       const msg = {
         v: 1,
         type: "recording_request",
@@ -1320,7 +1309,6 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
           destinationIdentities: [identity],
         })
         .catch((err) => console.warn("[rec] demande impossible :", err));
-      requestedRef.current.add(identity);
       setRecordingRequestMap((m) => ({ ...m, [identity]: "pending" }));
       window.clearTimeout(requestTimersRef.current[identity]);
       requestTimersRef.current[identity] = window.setTimeout(() => {
@@ -1329,7 +1317,7 @@ export function useLiveKitRoom(options: UseLiveKitRoomOptions) {
         );
       }, 60000);
     },
-    []
+    [sendDuoRequest, setStatus]
   );
 
   const stopRecording = useCallback(

@@ -46,7 +46,9 @@ interface ParticipantVideoCardProps {
   recording?: boolean;
   recordingBusy?: boolean;
   requestState?: "pending" | "declined" | "timeout";
-  onRequestRecording?: (identity: string) => void;
+  onRequestRecording?: (identity: string, withMe: boolean) => void;
+  /** Caméra du coach active : condition pour figurer sur la vidéo. */
+  camEnabled?: boolean;
   onStopRecording?: (identity: string) => void;
   /** Mode grille : la vidéo devient une mini-fenêtre déplaçable ; le rang les empile. */
   miniIndex?: number;
@@ -79,9 +81,12 @@ export function ParticipantVideoCard({
   requestState,
   onRequestRecording,
   onStopRecording,
+  camEnabled = false,
   miniIndex,
 }: ParticipantVideoCardProps) {
   const drag = useDrag();
+  const [asking, setAsking] = useState(false);
+  const [withMe, setWithMe] = useState(false);
   const mini = miniIndex !== undefined;
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -225,12 +230,40 @@ export function ParticipantVideoCard({
             >
               Arrêter l'enregistrement
             </button>
+          ) : asking ? (
+            <>
+              <label className="tile-rec-me">
+                <input type="checkbox" checked={withMe} onChange={(e) => setWithMe(e.target.checked)} />
+                Me filmer aussi
+              </label>
+              {withMe && !camEnabled && (
+                <span className="tile-rec-warn" role="alert">
+                  Votre caméra est fermée ou non branchée : seul le sportif sera filmé.
+                </span>
+              )}
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => {
+                  setAsking(false);
+                  onRequestRecording(identity, withMe);
+                }}
+              >
+                Envoyer la demande
+              </button>
+              <button type="button" className="secondary" onClick={() => setAsking(false)}>
+                Annuler
+              </button>
+            </>
           ) : (
             <button
               type="button"
               className="secondary"
               disabled={requestState === "pending"}
-              onClick={() => onRequestRecording(identity)}
+              onClick={() => {
+                setWithMe(false);
+                setAsking(true);
+              }}
             >
               Demander l'enregistrement
             </button>

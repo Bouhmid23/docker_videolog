@@ -7,13 +7,26 @@ import db as db_mod
 from test_v1_sessions_exploitation import _bootstrap_org_and_members
 
 
+class _FakeRoomService:
+    camera = True
+
+    async def get_participant(self, req):
+        track = SimpleNamespace(type=1, muted=not _FakeRoomService.camera)
+        return SimpleNamespace(tracks=[track])
+
+
 class _FakeEgress:
     started: list = []
     stopped: list = []
+    composites: list = []
 
     async def start_participant_egress(self, req):
         _FakeEgress.started.append(req.identity)
         return SimpleNamespace(egress_id=f"EG_{req.identity}", status=0)
+
+    async def start_room_composite_egress(self, req):
+        _FakeEgress.composites.append(req)
+        return SimpleNamespace(egress_id="EG_duo", status=0)
 
     async def stop_egress(self, req):
         _FakeEgress.stopped.append(req.egress_id)
@@ -23,6 +36,7 @@ class _FakeEgress:
 class _FakeLiveKit:
     def __init__(self, *args, **kwargs):
         self.egress = _FakeEgress()
+        self.room = _FakeRoomService()
 
     async def aclose(self):
         pass
@@ -32,7 +46,8 @@ class _FakeLiveKit:
 def fake_livekit(monkeypatch):
     import livekit.api as lkapi
 
-    _FakeEgress.started, _FakeEgress.stopped = [], []
+    _FakeEgress.started, _FakeEgress.stopped, _FakeEgress.composites = [], [], []
+    _FakeRoomService.camera = True
     monkeypatch.setattr(lkapi, "LiveKitAPI", _FakeLiveKit)
 
 
@@ -136,35 +151,51 @@ async def test_session_detail_shows_each_athlete_only_his_recording(client, mock
     assert [r["participant_uid"] for r in own.json()["recordings"]] == ["ath-2"]
 
 
-@pytest.mark.asyncio
-async def test_coach_video_is_linked_to_the_athlete_and_stops_with_it(client, mock_claims):
-    org_id, room = await _session(client, mock_claims)
-    coach = f"/mobile/rooms/{room}/recording/start?participant=coach-1:web&linked_to=ath-1"
-
-    # Rien à accompagner tant que le sportif ne s'enregistre pas.
-    assert (await client.post(coach)).status_code == 409
-
+async def _athlete_accepts(client, mock_claims, room):
     _as(mock_claims, "ath-1")
     assert (await client.post(f"/mobile/rooms/{room}/recording/start?participant=ath-1")).status_code == 200
-    # Un sportif ne peut pas lier sa vidéo à un autre.
-    own_link = await client.post(f"/mobile/rooms/{room}/recording/start?participant=ath-1&linked_to=ath-2")
-    assert own_link.status_code == 403
 
+
+def _duo(room, athlete="ath-1", coach="coach-1:web"):
+    return f"/mobile/rooms/{room}/recording/duo?athlete={athlete}&coach={coach}"
+
+
+@pytest.mark.asyncio
+async def test_coach_asking_to_appear_gets_one_video_with_both(client, mock_claims):
+    org_id, room = await _session(client, mock_claims)
+    assert (await client.post(_duo(room))).status_code == 200
+    await _athlete_accepts(client, mock_claims, room)
+
+    assert _FakeEgress.started == []
+    [req] = _FakeEgress.composites
+    assert req.layout == "duo|ath-1|coach-1:web"
+    assert req.custom_base_url.endswith("/egress-template")
+    # La vidéo reste celle du sportif : il l'arrête et la relit comme d'habitude.
+    stop = await client.post(f"/mobile/rooms/{room}/recording/stop?participant=ath-1")
+    assert stop.status_code == 200 and _FakeEgress.stopped == ["EG_duo"]
+
+
+@pytest.mark.asyncio
+async def test_athlete_is_recorded_alone_without_request_or_camera(client, mock_claims):
+    _, room = await _session(client, mock_claims)
+    # Demande annulée (refus, ou nouvelle demande sans la case).
+    await client.post(_duo(room))
+    assert (await client.delete(f"/mobile/rooms/{room}/recording/duo?athlete=ath-1")).status_code == 200
+    await _athlete_accepts(client, mock_claims, room)
+    assert _FakeEgress.started == ["ath-1"] and _FakeEgress.composites == []
+
+    # Caméra du coach coupée au moment de l'accord.
+    _FakeRoomService.camera = False
     _as(mock_claims, "coach-1")
-    assert (await client.post(coach)).status_code == 200
-    assert (await client.post(coach)).status_code == 409
-
-    _as(mock_claims, "ath-1")
-    assert (await client.post(f"/mobile/rooms/{room}/recording/stop?participant=ath-1")).status_code == 200
-    assert _FakeEgress.stopped == ["EG_ath-1", "EG_coach-1:web"]
-
-    await db_mod.recs.update_many({}, {"$set": {"files": [{"filename": "v.mp4", "size": 10}]}})
-    seen = (await client.get(f"/v1/orgs/{org_id}/sessions/{room}")).json()["recordings"]
-    assert {(r["participant_uid"], r["linked_egress_id"]) for r in seen} == {
-        ("ath-1", None),
-        ("coach-1", "EG_ath-1"),
-    }
-
+    await client.post(_duo(room, athlete="ath-2"))
     _as(mock_claims, "ath-2")
-    other = (await client.get(f"/v1/orgs/{org_id}/sessions/{room}")).json()["recordings"]
-    assert other == []
+    assert (await client.post(f"/mobile/rooms/{room}/recording/start?participant=ath-2")).status_code == 200
+    assert _FakeEgress.composites == []
+
+
+@pytest.mark.asyncio
+async def test_only_the_coach_can_ask_to_appear(client, mock_claims):
+    _, room = await _session(client, mock_claims)
+    assert (await client.post(_duo(room, coach="ath-2"))).status_code == 403  # pas sous un autre nom
+    _as(mock_claims, "ath-2")
+    assert (await client.post(_duo(room, coach="ath-2"))).status_code == 403

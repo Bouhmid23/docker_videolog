@@ -442,7 +442,8 @@ export function LiveRoomPage() {
                 recording={Boolean(roomCtrl.recordingMap[card.identity])}
                 recordingBusy={Boolean(roomCtrl.recordingBusyMap[card.identity])}
                 requestState={roomCtrl.recordingRequestMap[card.identity]}
-                onRequestRecording={roomCtrl.requestRecording}
+                onRequestRecording={(id, withMe) => void roomCtrl.requestRecording(id, withMe)}
+                camEnabled={roomCtrl.camEnabled}
                 onStopRecording={(id) => void roomCtrl.stopRecording(id)}
                 track={card.track}
                 trackSid={card.trackSid}

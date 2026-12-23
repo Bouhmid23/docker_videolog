@@ -18,6 +18,7 @@ import { VerifyEmailPage } from "./pages/public/VerifyEmailPage";
 import { AuthActionPage } from "./pages/public/AuthActionPage";
 import { InvitePage } from "./pages/public/InvitePage";
 import { PublicLivePage } from "./pages/public/PublicLivePage";
+import { EgressTemplatePage } from "./pages/public/EgressTemplatePage";
 import { OnboardingPage } from "./pages/onboarding/OnboardingPage";
 import { DashboardPage } from "./pages/app/DashboardPage";
 import { MembersPage } from "./pages/app/MembersPage";
@@ -97,6 +98,7 @@ export default function App() {
                 <Route path="/forgot-password" element={<ForgotPasswordPage />} />
                 <Route path="/invite/:token" element={<InvitePage />} />
                 <Route path="/watch/:token" element={<PublicLivePage />} />
+                <Route path="/egress-template" element={<EgressTemplatePage />} />
 
                 <Route element={<RequireAuth />}>
                   <Route path="/verify-email" element={<VerifyEmailPage />} />

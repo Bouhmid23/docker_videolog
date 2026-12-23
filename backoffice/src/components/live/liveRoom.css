@@ -2315,6 +2315,9 @@
 @keyframes tile-rec-blink { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .tile-rec-dot { animation: none; } }
 .tile-rec-note { font-size: 12px; opacity: 0.8; }
+.tile-rec { flex-wrap: wrap; }
+.tile-rec-me { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; text-transform: none; cursor: pointer; }
+.tile-rec-warn { font-size: 12px; color: #f5a524; }
 
 /* --- Vue grille : les sportifs côte à côte, le coach en mini-fenêtre --- */
 .vl-room-root .videos-toolbar {
