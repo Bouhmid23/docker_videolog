@@ -14,6 +14,7 @@ from auth_firebase import OrgContext, require_org_role
 from core_config import LK_KEY, LK_SECRET, LK_URL
 import db as db_mod
 from routers.live_rooms import is_room_joinable
+from routers.public_live import remove_viewers, solo_athlete_uid
 from storage import get_storage
 from db import (
     alerts,
@@ -297,7 +298,8 @@ async def get_session_detail(
     recordings = []
     for r in rec_docs:
         rec_uid = r.get("participant_uid")
-        if ctx.role == "athlete" and rec_uid != ctx.account.uid:
+        # Le sportif voit ses vidéos, et celles du coach liées aux siennes.
+        if ctx.role == "athlete" and ctx.account.uid not in (rec_uid, r.get("linked_uid")):
             continue
         rec_status = r.get("status", "EGRESS_COMPLETE")
         if rec_status in {"failed", "EGRESS_FAILED", "EGRESS_ABORTED"}:
@@ -346,6 +348,7 @@ async def get_session_detail(
             "participant_uid": rec_uid,
             "participant_identity": r.get("participant_identity"),
             "participant_name": names_by_uid.get(rec_uid) if rec_uid else None,
+            "linked_egress_id": r.get("linked_egress_id"),
         })
 
     recording_status = (
@@ -418,6 +421,11 @@ async def update_session_participants(
         {"room_name": room_name, "org_id": org_id},
         {"$set": {"participant_uids": sorted(updated), "updated_at": datetime.now(UTC)}},
     )
+    # Une session qui n'est plus solo ne peut plus être partagée.
+    room = await rooms.find_one({"room_name": room_name}, {"_id": 0})
+    if room and room.get("share_token") and not await solo_athlete_uid(room):
+        await rooms.update_one({"room_name": room_name}, {"$unset": {"share_token": ""}})
+        await remove_viewers(room_name)
     return {"room_name": room_name, "participant_uids": sorted(updated)}
 
 
@@ -666,6 +674,7 @@ async def list_session_markers(
             "note": d.get("note"),
             "category": d.get("category", "general"),
             "participant_uid": d.get("participant_uid"),
+            "recording_id": d.get("recording_id"),
             "created_by": d.get("created_by", ""),
             "author_name": d.get("author_name", ""),
             "created_at": _serialize_dt(d.get("created_at")),
@@ -712,6 +721,7 @@ async def create_session_marker(
         "note": body.note,
         "category": body.category,
         "participant_uid": body.participant_uid,
+        "recording_id": body.recording_id,
         "created_by": ctx.account.uid,
         "author_name": author_name,
         "created_at": now,

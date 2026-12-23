@@ -815,6 +815,18 @@
   display: none;
 }
 
+/* Coach IA replié : il reste monté (la voix continue), seule sa colonne disparaît. */
+.vl-room-root .video-card.ia-off .coach-ia {
+  display: none;
+}
+.vl-room-root .video-card.ia-off .vwrap {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+}
+.vl-room-root.no-avatar .video-card.ia-off .vwrap,
+.vl-room-root .video-card.avatar-off.ia-off .vwrap {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 @media (min-width: 901px) {
   .vl-room-root .video-card {
     height: auto;
@@ -840,7 +852,8 @@
 @media (max-width: 900px) {
   .vl-room-root .vwrap,
   .vl-room-root.no-avatar .vwrap,
-  .vl-room-root .video-card.avatar-off .vwrap {
+  .vl-room-root .video-card.avatar-off .vwrap,
+  .vl-room-root .video-card.ia-off .vwrap {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: none;
   }
@@ -2298,3 +2311,90 @@
 @keyframes tile-rec-blink { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .tile-rec-dot { animation: none; } }
 .tile-rec-note { font-size: 12px; opacity: 0.8; }
+
+/* --- Vue grille : les sportifs côte à côte, le coach en mini-fenêtre --- */
+.vl-room-root .videos-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.vl-room-root #videos.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr));
+  align-items: start;
+}
+/* La grille montre les vidéos : les courbes réseau restent dans la vue liste. */
+.vl-room-root #videos.grid .tr-netbox,
+.vl-room-root #videos.grid .tr-net-toggle {
+  display: none;
+}
+/* Dans une tuile, avatar et Coach IA ouverts passent sous la vidéo. */
+.vl-room-root #videos.grid .vwrap {
+  height: auto;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: none;
+}
+.vl-room-root #videos.grid .video-stage,
+.vl-room-root #videos.grid .avatar-babylon {
+  height: clamp(240px, 45vh, 520px);
+  aspect-ratio: auto;
+}
+
+.vl-room-root #videos.grid .video-card.mini {
+  position: fixed;
+  right: 52px;
+  bottom: calc(16px + var(--mini-index, 0) * 162px);
+  z-index: 24;
+  width: 200px;
+  aspect-ratio: 4 / 3;
+  padding: 0;
+  overflow: hidden;
+  background: #000;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.vl-room-root #videos.grid .video-card.mini.dragging {
+  cursor: grabbing;
+}
+.vl-room-root #videos.grid .video-card.mini > :not(.vwrap, .mini-name),
+.vl-room-root #videos.grid .video-card.mini .vwrap > :not(.video-stage),
+.vl-room-root #videos.grid .video-card.mini .video-stage > :not(video),
+.vl-room-root #videos.grid .video-card.mini .video-stage::before {
+  display: none;
+}
+.vl-room-root #videos.grid .video-card.mini .vwrap,
+.vl-room-root #videos.grid .video-card.mini .video-stage {
+  height: 100%;
+  border: 0;
+}
+.vl-room-root #videos.grid .video-card.mini video {
+  object-fit: cover;
+  pointer-events: none;
+}
+.vl-room-root .mini-name {
+  position: absolute;
+  z-index: 2;
+  left: 8px;
+  top: 8px;
+  padding: 2px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(9, 11, 14, 0.75);
+  font: 700 10px/1.3 var(--font);
+  pointer-events: none;
+}
+@media (min-width: 901px) {
+  .vl-room-root.tele-open #videos.grid .video-card.mini {
+    right: calc(var(--tele-w) + 16px);
+  }
+}
+@media (max-width: 600px) {
+  .vl-room-root #videos.grid .video-card.mini {
+    right: 12px;
+    bottom: calc(12px + var(--mini-index, 0) * 100px);
+    width: 120px;
+  }
+}

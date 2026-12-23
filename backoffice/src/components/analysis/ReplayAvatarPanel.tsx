@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
-import { Card, Text } from "@mantine/core";
+import { Button, Card, Text } from "@mantine/core";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import {
   buildPoseWorldMessage,
   findPacketIndexAt,
@@ -11,10 +12,13 @@ interface ReplayAvatarPanelProps {
   packets: ReplayPacket[];
   videoRef: RefObject<HTMLVideoElement>;
   note?: ReactNode;
+  open?: boolean;
+  /** Absent : le bloc reste toujours ouvert, sans bouton (fiche activité). */
+  onToggle?: () => void;
 }
 
 /** Avatar du live (avatar-v2) piloté par la lecture de la vidéo : un message poseWorld par paquet enregistré. */
-export function ReplayAvatarPanel({ packets, videoRef, note }: ReplayAvatarPanelProps) {
+export function ReplayAvatarPanel({ packets, videoRef, note, open = true, onToggle }: ReplayAvatarPanelProps) {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const readyRef = useRef(false);
   const packetsRef = useRef<ReplayPacket[]>(packets);
@@ -36,6 +40,7 @@ export function ReplayAvatarPanel({ packets, videoRef, note }: ReplayAvatarPanel
   }, [packets]);
 
   useEffect(() => {
+    if (!open) return;
     const onMessage = (e: MessageEvent) => {
       const d = e.data as { type?: string } | undefined;
       if (d?.type === "avatar-ready" && e.source === frameRef.current?.contentWindow) {
@@ -65,14 +70,31 @@ export function ReplayAvatarPanel({ packets, videoRef, note }: ReplayAvatarPanel
       cancelAnimationFrame(raf);
       window.removeEventListener("message", onMessage);
       readyRef.current = false;
+      lastIdxRef.current = -1;
     };
-  }, [videoRef]);
+  }, [videoRef, open]);
 
   return (
-    <Card withBorder radius="md" p="md" h="100%">
-      <Text fw={600} size="sm" mb="xs">
-        Avatar
-      </Text>
+    <Card withBorder radius="md" p="md" h={open ? "100%" : undefined}>
+      {onToggle ? (
+        <Button
+          variant="subtle"
+          color="gray"
+          size="compact-sm"
+          style={{ alignSelf: "flex-start" }}
+          aria-expanded={open}
+          leftSection={open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+          onClick={onToggle}
+        >
+          Avatar
+        </Button>
+      ) : (
+        <Text fw={600} size="sm" mb="xs">
+          Avatar
+        </Text>
+      )}
+      {open && (
+        <>
       <iframe
         ref={frameRef}
         src={src}
@@ -82,6 +104,8 @@ export function ReplayAvatarPanel({ packets, videoRef, note }: ReplayAvatarPanel
       {note ? (
         <div style={{ marginTop: 8 }}>{note}</div>
       ) : null}
+        </>
+      )}
     </Card>
   );
 }

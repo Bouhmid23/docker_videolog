@@ -282,6 +282,7 @@ async def _sweep_inactive_participants():
                     proto_room.ListParticipantsRequest(room=room.name))
                 live_participants = {
                     participant.identity for participant in participants.participants
+                    if not _is_viewer(participant.identity)
                 }
                 live_participants_by_room[room.name] = live_participants
                 live_roles = {}
@@ -289,7 +290,7 @@ async def _sweep_inactive_participants():
                 state = _room(room.name)
                 for participant in participants.participants:
                     identity = participant.identity
-                    if _is_internal(identity):
+                    if _is_internal(identity) or _is_viewer(identity):
                         continue
 
                     joined_at = _participant_joined_at(participant)
@@ -410,6 +411,11 @@ def _room(name: str) -> dict:
 def _is_internal(identity: str) -> bool:
     norm = str(identity or "").strip().casefold()
     return norm in INTERNAL_IDENTITIES or norm.startswith("eg_")
+
+
+def _is_viewer(identity: str) -> bool:
+    """Visiteur d'un lien public : ni compté, ni listé, ni expulsé pour inactivité."""
+    return str(identity or "").startswith("viewer-")
 
 
 def _count(room_name: str) -> int:
@@ -671,6 +677,8 @@ async def handle_joined(event: dict):
     room      = event.get("room", {})
     identity  = p.get("identity", "unknown")
     room_name = room.get("name", "")
+    if _is_viewer(identity):
+        return
 
     state = _room(room_name)
     state["participants"].add(identity)
@@ -706,6 +714,8 @@ async def handle_left(event: dict):
     room      = event.get("room", {})
     identity  = p.get("identity", "unknown")
     room_name = room.get("name", "")
+    if _is_viewer(identity):
+        return
 
     state = _room(room_name)
     previous_count = _count(room_name)

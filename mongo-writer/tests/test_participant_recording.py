@@ -134,3 +134,37 @@ async def test_session_detail_shows_each_athlete_only_his_recording(client, mock
     mock_claims.update({"uid": "ath-2", "email": "athlete2@club.fr", "email_verified": True})
     own = await client.get(f"/v1/orgs/{org_id}/sessions/{room}")
     assert [r["participant_uid"] for r in own.json()["recordings"]] == ["ath-2"]
+
+
+@pytest.mark.asyncio
+async def test_coach_video_is_linked_to_the_athlete_and_stops_with_it(client, mock_claims):
+    org_id, room = await _session(client, mock_claims)
+    coach = f"/mobile/rooms/{room}/recording/start?participant=coach-1:web&linked_to=ath-1"
+
+    # Rien à accompagner tant que le sportif ne s'enregistre pas.
+    assert (await client.post(coach)).status_code == 409
+
+    _as(mock_claims, "ath-1")
+    assert (await client.post(f"/mobile/rooms/{room}/recording/start?participant=ath-1")).status_code == 200
+    # Un sportif ne peut pas lier sa vidéo à un autre.
+    own_link = await client.post(f"/mobile/rooms/{room}/recording/start?participant=ath-1&linked_to=ath-2")
+    assert own_link.status_code == 403
+
+    _as(mock_claims, "coach-1")
+    assert (await client.post(coach)).status_code == 200
+    assert (await client.post(coach)).status_code == 409
+
+    _as(mock_claims, "ath-1")
+    assert (await client.post(f"/mobile/rooms/{room}/recording/stop?participant=ath-1")).status_code == 200
+    assert _FakeEgress.stopped == ["EG_ath-1", "EG_coach-1:web"]
+
+    await db_mod.recs.update_many({}, {"$set": {"files": [{"filename": "v.mp4", "size": 10}]}})
+    seen = (await client.get(f"/v1/orgs/{org_id}/sessions/{room}")).json()["recordings"]
+    assert {(r["participant_uid"], r["linked_egress_id"]) for r in seen} == {
+        ("ath-1", None),
+        ("coach-1", "EG_ath-1"),
+    }
+
+    _as(mock_claims, "ath-2")
+    other = (await client.get(f"/v1/orgs/{org_id}/sessions/{room}")).json()["recordings"]
+    assert other == []

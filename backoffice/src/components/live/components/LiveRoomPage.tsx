@@ -15,6 +15,8 @@ import {
   formatParticipantDisplayName,
   useLiveKitRoom,
 } from "../hooks/useLiveKitRoom";
+import { useShareGuard } from "../hooks/useShareGuard";
+import { CopyLinkButton } from "../../ui/CopyLinkButton";
 import type { LobbyInfo, TelemetryData } from "../types";
 import { DataTracksDrawer } from "./DataTracksDrawer";
 import { ParticipantVideoCard } from "./ParticipantVideoCard";
@@ -24,6 +26,7 @@ import { RoomTopbar } from "./RoomTopbar";
 import { SelfViewPip } from "./SelfViewPip";
 import { SoloEmitterBand } from "./SoloEmitterBand";
 import { TelemetryDrawer } from "./TelemetryDrawer";
+import { formatRoleBadge } from "./TraineeHeaderBar";
 import { WorkoutBanner, type WorkoutSyncMsg } from "./WorkoutBanner";
 import "../liveRoom.css";
 
@@ -56,6 +59,13 @@ export function LiveRoomPage() {
     }
   });
   const [lowLatency, setLowLatency] = useState(false);
+  const [gridView, setGridView] = useState(() => {
+    try {
+      return localStorage.getItem("liveGrid") === "1";
+    } catch {
+      return false;
+    }
+  });
 
   const [dataDrawerOpen, setDataDrawerOpen] = useState(() => {
     try {
@@ -95,6 +105,14 @@ export function LiveRoomPage() {
     lowLatency,
     onWorkoutStep: handleWorkoutStep,
   });
+
+  const shareUrl = useShareGuard(
+    roomCtrl.roomRef,
+    roomCtrl.connected,
+    roomCtrl.activeRoomName,
+    me?.uid ?? "",
+    roomCtrl.egressIdsRef,
+  );
 
   // Vérifier la présence de l'asset avatar-v2/avatar.html
   useEffect(() => {
@@ -282,6 +300,12 @@ export function LiveRoomPage() {
       "platform_admin",
     ].includes(effectiveRole);
 
+  // En grille, les coachs passent en mini-fenêtre, tant qu'il reste une vidéo de sportif à montrer.
+  const coachIds = roomCtrl.videoCards
+    .map((c) => c.identity)
+    .filter((id) => formatRoleBadge(roomCtrl.roleMap[id]) === "coach");
+  const miniIds = gridView && coachIds.length < roomCtrl.videoCards.length ? coachIds : [];
+
   const rootClasses = [
     "vl-room-root",
     roomCtrl.connected ? "in-room" : "",
@@ -380,7 +404,30 @@ export function LiveRoomPage() {
             ))}
         </div>
 
-        <div id="videos">
+        {roomCtrl.connected && (shareUrl || roomCtrl.videoCards.length > 1) && (
+          <div className="videos-toolbar">
+            {shareUrl && <CopyLinkButton url={shareUrl} />}
+            {roomCtrl.videoCards.length > 1 && (
+            <button
+              type="button"
+              className="secondary"
+              aria-pressed={gridView}
+              onClick={() => {
+                setGridView(!gridView);
+                try {
+                  localStorage.setItem("liveGrid", gridView ? "0" : "1");
+                } catch {
+                  // ignore
+                }
+              }}
+            >
+              {gridView ? "Vue liste" : "Vue grille"}
+            </button>
+            )}
+          </div>
+        )}
+
+        <div id="videos" className={gridView ? "grid" : undefined}>
           {roomCtrl.connected &&
             roomCtrl.videoCards.map((card) => (
               <ParticipantVideoCard
@@ -425,6 +472,7 @@ export function LiveRoomPage() {
                   );
                 }}
                 onWebPoseWorld={roomCtrl.sendWorldToAvatar}
+                miniIndex={miniIds.includes(card.identity) ? miniIds.indexOf(card.identity) : undefined}
               />
             ))}
         </div>

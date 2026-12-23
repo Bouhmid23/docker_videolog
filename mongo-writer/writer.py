@@ -80,7 +80,7 @@ def parse_telemetry(msg_id: str, data: dict) -> dict:
         **payload_gps,
         "lat":      number_or_none(data.get("lat", payload_gps.get("lat", 0))),
         "lng":      number_or_none(data.get("lng", payload_gps.get("lng", 0))),
-        "altitude": number_or_none(data.get("altitude", payload_gps.get("altitude", 0))),
+        "altitude": number_or_none(data.get("altitude", payload_gps.get("altitude")), default=None),
     }
     if raw_bearing is not None and raw_bearing != "":
         gps_doc["bearing"] = number_or_none(raw_bearing, float, None)
@@ -114,6 +114,7 @@ def parse_telemetry(msg_id: str, data: dict) -> dict:
 
 def parse_alert(msg_id: str, data: dict) -> dict:
     return {
+        "threshold":   number_or_none(data.get("threshold"), float, None),
         "_id_redis":   msg_id,
         "room_name":   data.get("room_name", "unknown"),
         "participant": data.get("participant", "unknown"),

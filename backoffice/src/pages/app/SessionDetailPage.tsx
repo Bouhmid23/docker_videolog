@@ -24,6 +24,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity, ArrowLeft, ChevronDown, ChevronRight, RefreshCw, Video } from "lucide-react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../auth/AuthProvider";
+import { CoachPip } from "../../components/analysis/CoachPip";
 import { AlertsPanel } from "../../components/analysis/AlertsPanel";
 import { MarkersPanel } from "../../components/analysis/MarkersPanel";
 import { StreamChart } from "../../components/analysis/StreamChart";
@@ -32,6 +33,7 @@ import { SyncedGpsMap } from "../../components/analysis/SyncedGpsMap";
 import { SyncedVideoPlayer, TelemetryStats } from "../../components/analysis/SyncedVideoPlayer";
 import { SideDrawers, type SideDrawer } from "../../components/analysis/SideDrawers";
 import { extractGpsFromTelemetry } from "../../components/analysis/gpsUtils";
+import { alertsForVideo, coachVideoFor, markersForVideo } from "../../components/analysis/videoScope";
 import {
   findClosestTelemetry,
   formatPtsWithTenths,
@@ -49,6 +51,7 @@ import type {
 } from "../../types";
 import { PageSkeleton } from "../../components/ui/Skeletons";
 import { confirmAction } from "../../components/ui/confirm";
+import { CopyLinkButton } from "../../components/ui/CopyLinkButton";
 
 export function SessionDetailPage() {
   const { roomName = "" } = useParams<{ roomName: string }>();
@@ -64,6 +67,7 @@ export function SessionDetailPage() {
   const [currentTimeMs, setCurrentTimeMs] = useState(0);
   const [videoDurationMs, setVideoDurationMs] = useState(0);
   const [chartOpen, setChartOpen] = useState(true);
+  const [avatarOpen, setAvatarOpen] = useState(() => localStorage.getItem("replayAvatarOpen") === "1");
   const [searchParams] = useSearchParams();
   const [chosenUid, setChosenUid] = useState<string | null>(searchParams.get("uid"));
 
@@ -93,6 +97,12 @@ export function SessionDetailPage() {
     enabled: Boolean(orgId && canManageMarkers && session?.group_id),
   });
 
+  const { data: share } = useQuery({
+    queryKey: ["session-share", roomName],
+    queryFn: () => apiFetch<{ url: string | null }>(`/mobile/rooms/${encodeURIComponent(roomName)}/share`),
+    enabled: Boolean(roomName && session && !session.finished),
+  });
+
   const { data: allMarkers = [] } = useQuery<CoachMarker[]>({
     queryKey: ["session-markers", orgId, roomName],
     queryFn: () =>
@@ -109,6 +119,7 @@ export function SessionDetailPage() {
       category: string;
       note?: string | null;
       participant_uid: string | null;
+      recording_id: string | null;
     }) =>
       apiFetch<CoachMarker>(`/v1/orgs/${orgId}/sessions/${roomName}/markers`, {
         method: "POST",
@@ -231,9 +242,11 @@ export function SessionDetailPage() {
     },
   });
 
-  const allRecordings: SessionRecording[] = useMemo(() => {
+  const playable: SessionRecording[] = useMemo(() => {
     return session?.recordings?.filter((r) => Boolean(r.mp4_url)) ?? [];
   }, [session]);
+  // Les vidéos du coach liées à un sportif ne se choisissent pas : elles accompagnent la sienne.
+  const allRecordings = useMemo(() => playable.filter((r) => !r.linked_egress_id), [playable]);
 
   // Un seul choix, « le sportif » : vidéo, courbe, carte, avatar et alertes le suivent.
   const people = useMemo(
@@ -265,7 +278,7 @@ export function SessionDetailPage() {
     enabled: Boolean(orgId && roomName && session),
   });
 
-  const { data: alerts = [] } = useQuery<SessionAlert[]>({
+  const { data: personAlerts = [] } = useQuery<SessionAlert[]>({
     queryKey: ["session-alerts", orgId, roomName, personUid],
     queryFn: () => {
       const q = personUid
@@ -280,10 +293,21 @@ export function SessionDetailPage() {
 
   const activeRecording = recordings[selectedRecordingIndex] ?? null;
 
-  // Les repères du sportif affiché, plus ceux de tout le groupe.
+  const coachVideo = useMemo(() => {
+    const coachUids = new Set(
+      (session?.participants ?? []).filter((p) => p.role && p.role !== "athlete").map((p) => p.uid ?? ""),
+    );
+    return coachVideoFor(playable, activeRecording, coachUids);
+  }, [session, playable, activeRecording]);
+
+  // Les repères du sportif affiché et de la vidéo lue, plus ceux de tout le groupe.
   const markers = useMemo(
-    () => allMarkers.filter((m) => !m.participant_uid || m.participant_uid === personUid),
-    [allMarkers, personUid],
+    () =>
+      markersForVideo(
+        allMarkers.filter((m) => !m.participant_uid || m.participant_uid === personUid),
+        activeRecording?.egress_id,
+      ),
+    [allMarkers, personUid, activeRecording?.egress_id],
   );
 
   const effectiveDurationMs = useMemo(() => {
@@ -373,6 +397,10 @@ export function SessionDetailPage() {
       : NaN;
     return Number.isFinite(ms) ? ms : null;
   }, [activeRecording?.video_started_at]);
+  const alerts = useMemo(
+    () => alertsForVideo(personAlerts, videoStartMs, effectiveDurationMs),
+    [personAlerts, videoStartMs, effectiveDurationMs],
+  );
   const posture = usePostureReplay({
     orgId,
     roomName,
@@ -444,7 +472,7 @@ export function SessionDetailPage() {
   const hasMap = gpsTrack.length > 0;
   const hasAvatar = videoStartMs != null;
   const nothingRecorded =
-    !telemetryLoading && allRecordings.length === 0 && telemetry.length === 0 && markers.length === 0 && alerts.length === 0;
+    !telemetryLoading && allRecordings.length === 0 && telemetry.length === 0 && allMarkers.length === 0 && personAlerts.length === 0;
 
   const drawers: SideDrawer[] = nothingRecorded
     ? []
@@ -523,6 +551,7 @@ export function SessionDetailPage() {
           </div>
 
           <Group gap="xs">
+            {!session.finished && session.joinable !== false && share?.url && <CopyLinkButton url={share.url} />}
             {!session.finished && session.joinable !== false && (
               <Button
                 size="xs"
@@ -598,7 +627,7 @@ export function SessionDetailPage() {
           )}
 
           <Grid gutter="md">
-            <Grid.Col span={{ base: 12, lg: hasAvatar ? 8 : 12 }}>
+            <Grid.Col span={{ base: 12, lg: hasAvatar && avatarOpen ? 8 : 12 }}>
               <SyncedVideoPlayer
                 videoRef={videoRef}
                 recordings={recordings}
@@ -613,8 +642,17 @@ export function SessionDetailPage() {
               />
             </Grid.Col>
             {hasAvatar && (
-              <Grid.Col span={{ base: 12, lg: 4 }}>
-                <ReplayAvatarPanel packets={posture.packets} videoRef={videoRef} note={postureNote} />
+              <Grid.Col span={{ base: 12, lg: avatarOpen ? 4 : 12 }}>
+                <ReplayAvatarPanel
+                  packets={posture.packets}
+                  videoRef={videoRef}
+                  note={postureNote}
+                  open={avatarOpen}
+                  onToggle={() => {
+                    setAvatarOpen(!avatarOpen);
+                    localStorage.setItem("replayAvatarOpen", avatarOpen ? "0" : "1");
+                  }}
+                />
               </Grid.Col>
             )}
           </Grid>
@@ -631,7 +669,7 @@ export function SessionDetailPage() {
                 rightSection={<Activity size={16} />}
                 onClick={() => setChartOpen((o) => !o)}
               >
-                Courbe vitesse et cardio
+                Courbe vitesse, cardio et altitude
               </Button>
               {chartOpen && (
                 <StreamChart
@@ -644,6 +682,15 @@ export function SessionDetailPage() {
             </Card>
           )}
         </Stack>
+      )}
+
+      {coachVideo?.mp4_url && videoStartMs != null && coachVideo.video_started_at && (
+        <CoachPip
+          mainRef={videoRef}
+          src={coachVideo.mp4_url}
+          offsetS={(new Date(coachVideo.video_started_at).getTime() - videoStartMs) / 1000}
+          name={coachVideo.participant_name || "Coach"}
+        />
       )}
 
       <Modal
@@ -665,6 +712,7 @@ export function SessionDetailPage() {
               category: markerCategory,
               note: markerNote.trim() || null,
               participant_uid: markerForAll ? null : personUid,
+              recording_id: markerForAll ? null : (activeRecording?.egress_id ?? null),
             });
           }}
         >

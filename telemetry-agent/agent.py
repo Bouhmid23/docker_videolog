@@ -274,7 +274,7 @@ async def on_data_received(room_name: str, packet: rtc.DataPacket):
     gps = payload.get("gps", {}) if isinstance(payload.get("gps"), dict) else {}
     lat = payload.get("lat", gps.get("lat", 0))
     lng = payload.get("lng", gps.get("lng", 0))
-    altitude = payload.get("altitude", gps.get("altitude", 0))
+    altitude = payload.get("altitude", gps.get("altitude"))
     bearing = payload.get("bearing", gps.get("bearing"))
     power_w = payload.get("power_w")
 

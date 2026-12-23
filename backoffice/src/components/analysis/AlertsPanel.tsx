@@ -29,12 +29,7 @@ export function AlertsPanel({ alerts, onSeek }: AlertsPanelProps) {
       {alerts.length > 0 ? (
         <Stack gap="xs" style={{ maxHeight: 360, overflowY: "auto" }}>
           {alerts.map((a, idx) => {
-            const alertPts =
-              a.pts_ms != null && a.pts_ms > 0
-                ? a.pts_ms
-                : a.ts
-                ? a.ts * 1000
-                : 0;
+            const alertPts = a.pts_ms ?? 0;
 
             return (
               <Paper
@@ -80,7 +75,7 @@ export function AlertsPanel({ alerts, onSeek }: AlertsPanelProps) {
         </Stack>
       ) : (
         <Text size="xs" c="dimmed" py="sm">
-          Aucune alerte enregistrée pour cette session.
+          Aucune alerte pendant cette vidéo.
         </Text>
       )}
     </Card>

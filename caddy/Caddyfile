@@ -31,7 +31,7 @@ app.{$DOMAIN} {
 	import security_headers
 	encode zstd gzip
 
-	@api path /api/v1/* /api/token /api/mobile/* /api/rooms/*
+	@api path /api/v1/* /api/token /api/mobile/* /api/rooms/* /api/public/*
 	handle @api {
 		uri strip_prefix /api
 		reverse_proxy dashboard-api:8000

@@ -264,6 +264,8 @@ export interface SessionRecording {
   participant_uid?: string;
   participant_identity?: string;
   participant_name?: string;
+  /** Vidéo du coach : identifiant de la vidéo du sportif qu'elle accompagne. */
+  linked_egress_id?: string | null;
 }
 
 export interface SessionDetail {
@@ -324,6 +326,7 @@ export interface CoachMarker {
   note?: string | null;
   category: string;
   participant_uid?: string | null;
+  recording_id?: string | null;
   created_by?: string;
   author_name?: string;
   created_at?: string;

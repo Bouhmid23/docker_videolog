@@ -25,6 +25,7 @@ from routers import (
     live_token,
     notifications,
     organizations,
+    public_live,
     recordings,
     sessions as org_sessions,
     thresholds,
@@ -62,6 +63,7 @@ app.include_router(notifications.router)
 app.include_router(live_token.router)
 app.include_router(live_rooms.router)
 app.include_router(recordings.router)
+app.include_router(public_live.router)
 app.include_router(admin_ops.router)
 
 
