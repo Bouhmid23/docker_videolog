@@ -989,6 +989,10 @@
   font-weight: 800;
 }
 
+.vl-room-root .tr-status {
+  display: contents;
+}
+
 .vl-room-root .tr-spacer {
   flex: 1;
 }
@@ -2329,6 +2333,70 @@
 .vl-room-root #videos.grid .tr-net-toggle {
   display: none;
 }
+/* En-tête d'une tuile sur une ligne : nom, boutons, enregistrement. Micro, réseau et posture sur la vidéo. */
+.vl-room-root #videos.grid .video-card:not(.mini) {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  align-items: center;
+  gap: 8px;
+}
+.vl-room-root #videos.grid .video-card:not(.mini) .tr,
+.vl-room-root #videos.grid .video-card:not(.mini) .tr-head {
+  display: contents;
+}
+.vl-room-root #videos.grid .video-card:not(.mini) .tr-details {
+  display: none;
+}
+.vl-room-root #videos.grid .video-card:not(.mini) .tile-rec {
+  order: 1;
+  padding: 0;
+}
+.vl-room-root #videos.grid .video-card:not(.mini) .tile-rec button {
+  padding: 3px 10px;
+  font-size: 11px;
+}
+/* Bande de hauteur nulle placée juste avant la vidéo, pour se poser sur son coin haut droit. */
+.vl-room-root #videos.grid .video-card:not(.mini) .tr-status {
+  order: 2;
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-start;
+  gap: 6px;
+  flex-basis: 100%;
+  position: relative;
+  z-index: 3;
+  top: 9px;
+  height: 0;
+  margin-bottom: -8px;
+  padding-right: 9px;
+}
+.vl-room-root #videos.grid .video-card:not(.mini) .vwrap {
+  order: 3;
+  flex-basis: 100%;
+}
+.vl-room-root #videos.grid .tr-status .tr-chip {
+  padding: 4px 8px;
+  font-size: 12px;
+  background: rgba(9, 11, 14, 0.75);
+}
+.vl-room-root #videos.grid .tr-status .tr-mic-label,
+.vl-room-root #videos.grid .tr-status .tr-q-label,
+.vl-room-root #videos.grid .tr-status .tr-meter,
+.vl-room-root #videos.grid .tr-status small,
+.vl-room-root #videos.grid .tr-status [data-empty] {
+  display: none;
+}
+.vl-room-root #videos.grid .tr-status b {
+  font-size: 12px;
+}
+
+@media (max-width: 600px) {
+  .vl-room-root #videos.grid .video-card:not(.mini) .video-stage::before {
+    display: none;
+  }
+}
+
 /* Dans une tuile, avatar et Coach IA ouverts passent sous la vidéo. */
 .vl-room-root #videos.grid .vwrap {
   height: auto;

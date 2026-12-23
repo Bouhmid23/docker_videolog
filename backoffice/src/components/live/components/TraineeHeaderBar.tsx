@@ -428,87 +428,92 @@ export function TraineeHeaderBar({
           {role ? `· ${formatRoleBadge(role)}` : ""}
         </span>
 
-        <span
-          className={`tr-chip tr-mic${mic?.speaking && micState === "live" ? " speaking" : ""}`}
-          data-state={micState}
-          title="État du micro"
-        >
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+        {/* Sans effet en vue liste ; en vue grille, ces indicateurs passent sur la vidéo. */}
+        <span className="tr-status">
+          <span
+            className={`tr-chip tr-mic${mic?.speaking && micState === "live" ? " speaking" : ""}`}
+            data-state={micState}
+            title={`État du micro : ${MIC_LABELS[micState]}`}
           >
-            <rect x="9" y="3" width="6" height="11" rx="3" />
-            <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
-            {micState !== "live" && <path d="M4 4l16 16" />}
-          </svg>
-          <span className="tr-mic-label">{MIC_LABELS[micState]}</span>
-          <span className="tr-meter">
-            <i style={{ width: `${meterPct}%` }} />
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <rect x="9" y="3" width="6" height="11" rx="3" />
+              <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+              {micState !== "live" && <path d="M4 4l16 16" />}
+            </svg>
+            <span className="tr-mic-label">{MIC_LABELS[micState]}</span>
+            <span className="tr-meter">
+              <i style={{ width: `${meterPct}%` }} />
+            </span>
           </span>
-        </span>
 
-        <span
-          className="tr-chip tr-q"
-          data-q={qInfo.key}
-          title="Qualité de connexion LiveKit de ce participant"
-        >
-          <svg viewBox="0 0 24 24" fill="currentColor">
-            <rect
-              x="3"
-              y="14"
-              width="4"
-              height="7"
-              rx="1"
-              opacity={qInfo.bars >= 1 ? 1 : 0.28}
-            />
-            <rect
-              x="10"
-              y="9"
-              width="4"
-              height="12"
-              rx="1"
-              opacity={qInfo.bars >= 2 ? 1 : 0.28}
-            />
-            <rect
-              x="17"
-              y="3"
-              width="4"
-              height="18"
-              rx="1"
-              opacity={qInfo.bars >= 3 ? 1 : 0.28}
-            />
-          </svg>
-          <span>Réseau : {qInfo.label}</span>
-        </span>
+          <span
+            className="tr-chip tr-q"
+            data-q={qInfo.key}
+            title={`Qualité de connexion de ce participant : ${qInfo.label}`}
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor">
+              <rect
+                x="3"
+                y="14"
+                width="4"
+                height="7"
+                rx="1"
+                opacity={qInfo.bars >= 1 ? 1 : 0.28}
+              />
+              <rect
+                x="10"
+                y="9"
+                width="4"
+                height="12"
+                rx="1"
+                opacity={qInfo.bars >= 2 ? 1 : 0.28}
+              />
+              <rect
+                x="17"
+                y="3"
+                width="4"
+                height="18"
+                rx="1"
+                opacity={qInfo.bars >= 3 ? 1 : 0.28}
+              />
+            </svg>
+            <span className="tr-q-label">Réseau : {qInfo.label}</span>
+          </span>
 
-        <span
-          className="tr-chip tr-kpi tr-post"
-          title={
-            posture
-              ? `Posture détectée par le mobile · ${posture.count} points`
-              : "Posture détectée par le mobile"
-          }
-        >
-          <small>Posture</small>
-          <b>{posture ? posture.label || "inconnue" : "—"}</b>
-        </span>
+          <span
+            className="tr-chip tr-kpi tr-post"
+            data-empty={!posture || undefined}
+            title={
+              posture
+                ? `Posture détectée par le mobile · ${posture.count} points`
+                : "Posture détectée par le mobile"
+            }
+          >
+            <small>Posture</small>
+            <b>{posture ? posture.label || "inconnue" : "—"}</b>
+          </span>
 
-        <span
-          className="tr-chip tr-kpi tr-conf"
-          title="Confiance de la détection de posture (envoyée par le mobile)"
-        >
-          <small>Confiance</small>
-          <b>
-            {posture
-              ? posture.confidence == null
-                ? "N/A"
-                : `${Math.round(posture.confidence * 100)} %`
-              : "—"}
-          </b>
+          <span
+            className="tr-chip tr-kpi tr-conf"
+            data-empty={!posture || undefined}
+            title="Confiance de la détection de posture (envoyée par le mobile)"
+          >
+            <small>Confiance</small>
+            <b>
+              {posture
+                ? posture.confidence == null
+                  ? "N/A"
+                  : `${Math.round(posture.confidence * 100)} %`
+                : "—"}
+            </b>
+          </span>
         </span>
 
         <span className="tr-spacer" />
