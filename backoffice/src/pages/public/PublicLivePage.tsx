@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
-import { ActionIcon, Alert, Button, Card, Center, Container, Drawer, Grid, Loader, Stack, Text, Title } from "@mantine/core";
+import { ActionIcon, Alert, Button, Card, Center, Container, Drawer, Grid, Group, Image, Loader, Stack, Text, Title } from "@mantine/core";
 import { Activity, Maximize, Minimize } from "lucide-react";
 import { Room, RoomEvent, Track, type RemoteTrack } from "livekit-client";
 import { LiveTrackMap } from "../../components/analysis/LiveTrackMap";
@@ -65,6 +65,12 @@ export function PublicLivePage() {
 
   return (
     <Container size="lg" py="md">
+      <Group gap={10} mb="md">
+        <Image src="/logo.png" alt="VideoLog" h={30} w="auto" />
+        <Text className="vl-display" fw={700} size="lg" c="#eef2f6">
+          VIDEOLOG
+        </Text>
+      </Group>
       <Title order={2} mb="md">
         {session.title || "VideoLog en direct"}
       </Title>
