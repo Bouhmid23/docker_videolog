@@ -12,6 +12,13 @@
       rel="stylesheet"
     />
     <title>VideoLog — Back-office Clubs & Coachs</title>
+    <script>
+      // Page filmée par l'enregistreur : sinon son Chrome propose de traduire, et la bulle apparaît dans la vidéo.
+      if (location.pathname === "/egress-template") {
+        document.documentElement.translate = false;
+        document.head.insertAdjacentHTML("beforeend", '<meta name="google" content="notranslate">');
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>
