@@ -5,7 +5,7 @@ WORKDIR /app
 COPY requirements-api.txt .
 RUN pip install --no-cache-dir -r requirements-api.txt
 
-COPY api.py auth_firebase.py core_config.py db.py push_fcm.py rate_limit.py storage.py ./
+COPY api.py auth_firebase.py core_config.py db.py idempotency.py push_fcm.py rate_limit.py storage.py ./
 COPY data/ ./data/
 COPY web/ ./web/
 COPY routers/ ./routers/
