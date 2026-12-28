@@ -11,11 +11,25 @@ livekit.{$DOMAIN} {
 	reverse_proxy livekit:7880
 }
 
+{$DOMAIN} {
+	import security_headers
+	encode zstd gzip
+
+	@legal path /privacy /terms /delete-account /v1/public/delete-account-request /assets/waykoo-logo.png
+	handle @legal {
+		reverse_proxy dashboard-api:8000
+	}
+	redir / /privacy 302
+	handle {
+		respond "Not Found" 404
+	}
+}
+
 api.{$DOMAIN} {
 	import security_headers
 	encode zstd gzip
 
-	@waykoo_api path /health /ready /token /mobile/* /v1/convoy/* /convoy/* /v1/routing/* /routing/* /v1/vehicles/* /vehicles/* /v1/offline-maps/* /offline-maps/* /rooms/* /webhook/livekit
+	@waykoo_api path /health /v1/health /ready /token /mobile/* /v1/pilot/* /pilot/* /v1/convoy/* /convoy/* /v1/routing/* /routing/* /v1/vehicles/* /vehicles/* /v1/offline-maps/* /offline-maps/* /rooms/* /webhook/livekit /privacy /terms /delete-account /v1/public/delete-account-request /assets/waykoo-logo.png
 	handle @waykoo_api {
 		reverse_proxy dashboard-api:8000
 	}
@@ -28,7 +42,7 @@ track.{$DOMAIN} {
 	import security_headers
 	encode zstd gzip
 
-	@live_track path /live /live/* /v1/convoy/public/live/*
+	@live_track path /live /live/* /v1/convoy/public/live/* /privacy /terms /delete-account /v1/public/delete-account-request /assets/waykoo-logo.png
 	handle @live_track {
 		reverse_proxy dashboard-api:8000
 	}

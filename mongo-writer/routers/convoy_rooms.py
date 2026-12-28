@@ -32,6 +32,11 @@ from auth_firebase import (
 )
 from core_config import LK_KEY, LK_PUB_URL, LK_SECRET, LK_URL
 import db as db_mod
+from idempotency import (
+    extract_idempotency_key,
+    get_idempotent_replay,
+    save_idempotent_response,
+)
 from push_fcm import notify_convoy_participants
 from rate_limit import enforce_rate_limit, get_client_ip
 from routers.live_rooms import is_room_joinable
@@ -58,10 +63,19 @@ def _rate_limit_int(env_name: str, default: int) -> int:
 ALLOWED_COHESION_PROFILES = ("urban", "touring", "raid")
 DEFAULT_COHESION_PROFILE = "raid"
 ALLOWED_SOS_SOURCES = ("manual", "auto_crash", "inactivity")
+QUICK_PING_PRESETS: dict[str, tuple[str, bool]] = {
+    "all_ok": ("Tout va bien, prêt à rouler.", False),
+    "pause_5": ("Demande une courte pause (5 min).", False),
+    "obstacle_slow": ("Zone cassante / obstacle devant, ralentissez.", True),
+    "sand_strap": ("Enlisé dans le sable, besoin d'un coup de sangle.", True),
+    "fuel_check": ("Demande un point carburant / autonomie.", False),
+    "regroup": ("Regroupons le convoi à vue.", False),
+}
 _TECHNICAL_ID_RE = re.compile(
-    r"\b(?:google|guest|firebase|deleted)_[A-Za-z0-9_-]{3,}\b",
+    r"(?:\b(?:google|apple|guest|firebase|deleted)_[A-Za-z0-9_.-]{3,}\b|\b\d{6}\.[0-9a-f]{16,40}\.\d{4}\b)",
     re.IGNORECASE,
 )
+_APPLE_RAW_SUB_RE = re.compile(r"^\d{6}\.[0-9a-f]{16,40}\.\d{4}$", re.IGNORECASE)
 
 
 def _live_track_base_url() -> str:
@@ -103,7 +117,9 @@ def _is_technical_identifier(value: str | None) -> bool:
     lower = s.lower()
     if "@" in lower:
         return True
-    if lower.startswith(("google_", "guest_", "firebase_", "deleted_")):
+    if lower.startswith(("google_", "apple_", "guest_", "firebase_", "deleted_")):
+        return True
+    if _APPLE_RAW_SUB_RE.match(s):
         return True
     return False
 
@@ -764,22 +780,93 @@ async def _remove_livekit_participant(room_name: str, identity: str) -> None:
                 pass
 
 
+def _normalize_garage_vehicles(raw_vehicles: Any, primary_vehicle: str = "") -> list[str]:
+    result: list[str] = []
+    seen: set[str] = set()
+
+    def _add(val: Any) -> None:
+        cleaned = clean_vehicle_name(val)
+        if not cleaned:
+            return
+        key = cleaned.casefold()
+        if key not in seen and len(result) < 10:
+            seen.add(key)
+            result.append(cleaned)
+
+    _add(primary_vehicle)
+    if isinstance(raw_vehicles, list):
+        for entry in raw_vehicles[:20]:
+            _add(entry)
+    return result
+
+
+def _normalize_language_code(raw_lang: Any, default: str = "fr") -> str:
+    if not isinstance(raw_lang, str):
+        return default
+    cleaned = raw_lang.strip().lower()[:12]
+    if re.fullmatch(r"[a-z]{2,3}(?:-[a-z0-9]{2,8})?", cleaned):
+        return cleaned
+    return default
+
+
+def _normalize_equipment_packs(raw_packs: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_packs, list):
+        return []
+    packs: list[dict[str, Any]] = []
+    for p_idx, raw_pack in enumerate(raw_packs[:25]):
+        if not isinstance(raw_pack, dict):
+            continue
+        name = str(raw_pack.get("name") or "").strip()[:80]
+        if not name:
+            continue
+        pack_id = str(raw_pack.get("id") or f"pack_{p_idx + 1}").strip()[:48]
+        theme = str(raw_pack.get("theme") or "custom").strip()[:32] or "custom"
+        raw_items = raw_pack.get("items") if isinstance(raw_pack.get("items"), list) else []
+        items: list[dict[str, Any]] = []
+        for i_idx, raw_it in enumerate(raw_items[:60]):
+            if isinstance(raw_it, str) and raw_it.strip():
+                items.append(
+                    {
+                        "id": f"item_{i_idx + 1}",
+                        "label": raw_it.strip()[:120],
+                        "category": "custom",
+                        "checked": False,
+                    }
+                )
+            elif isinstance(raw_it, dict) and str(raw_it.get("label") or "").strip():
+                items.append(
+                    {
+                        "id": str(raw_it.get("id") or f"item_{i_idx + 1}").strip()[:48],
+                        "label": str(raw_it["label"]).strip()[:120],
+                        "category": str(raw_it.get("category") or "custom").strip()[:32] or "custom",
+                        "checked": bool(raw_it.get("checked", False)),
+                    }
+                )
+        packs.append({"id": pack_id, "name": name, "theme": theme, "items": items})
+    return packs
+
+
 @router.get("/v1/convoy/me")
 @router.get("/convoy/me", include_in_schema=False)
 async def get_convoy_pilot_profile(account: Account = Depends(current_account)):
     """Retourne le profil pilote courant (compatible jeton rapide wk1.* et compte Google Firebase)."""
     user_doc = account.user_doc
     if user_doc is None:
-        user_doc = await db_mod.users_col.find_one({"_id": account.uid}, {"fcm_token": 1})
+        user_doc = await db_mod.users_col.find_one({"_id": account.uid})
+    doc = user_doc or {}
+    vehicle_name = clean_vehicle_name(account.vehicle_name)
     return {
         "uid": account.uid,
         "username": account.display_name,
         "email": account.email,
         "photo_url": account.photo_url,
-        "vehicle_name": clean_vehicle_name(account.vehicle_name),
+        "vehicle_name": vehicle_name,
+        "garage_vehicles": _normalize_garage_vehicles(doc.get("garage_vehicles"), vehicle_name),
+        "language": _normalize_language_code(doc.get("language")),
+        "equipment_packs": _normalize_equipment_packs(doc.get("equipment_packs")),
         "auth_type": account.auth_provider,
         "is_guest": account.uid.startswith("guest_"),
-        "has_fcm_token": bool((user_doc or {}).get("fcm_token")),
+        "has_fcm_token": bool(doc.get("fcm_token")),
     }
 
 
@@ -789,7 +876,7 @@ async def update_convoy_pilot_profile(
     body: dict[str, Any] = Body(default_factory=dict),
     account: Account = Depends(current_account),
 ):
-    """Met à jour le nom de pilote, la photo de profil, le véhicule et/ou le jeton FCM associé à l'utilisateur."""
+    """Met à jour le nom de pilote, la photo de profil, le véhicule, le garage, la langue, les lots ou le jeton FCM."""
     now = datetime.now(UTC)
     updates: dict[str, Any] = {"updated_at": now}
     unsets: dict[str, Any] = {}
@@ -800,6 +887,13 @@ async def update_convoy_pilot_profile(
         updates["first_name"] = clean_name
     if "vehicle_name" in body:
         updates["vehicle_name"] = clean_vehicle_name(body.get("vehicle_name"))
+    if "garage_vehicles" in body and isinstance(body.get("garage_vehicles"), list):
+        eff_v = updates.get("vehicle_name", clean_vehicle_name(account.vehicle_name))
+        updates["garage_vehicles"] = _normalize_garage_vehicles(body.get("garage_vehicles"), eff_v)
+    if "language" in body and isinstance(body.get("language"), str):
+        updates["language"] = _normalize_language_code(body.get("language"))
+    if "equipment_packs" in body and isinstance(body.get("equipment_packs"), list):
+        updates["equipment_packs"] = _normalize_equipment_packs(body.get("equipment_packs"))
     if "photo_url" in body and isinstance(body.get("photo_url"), str):
         updates["photo_url"] = body["photo_url"].strip()[:500]
     if "fcm_token" in body:
@@ -831,12 +925,16 @@ async def update_convoy_pilot_profile(
         upsert=True,
     )
     saved = await db_mod.users_col.find_one({"_id": account.uid}) or {}
+    saved_vehicle = clean_vehicle_name(saved.get("vehicle_name"))
     return {
         "uid": account.uid,
         "username": saved.get("display_name") or account.display_name,
         "email": account.email,
         "photo_url": saved.get("photo_url") or account.photo_url,
-        "vehicle_name": clean_vehicle_name(saved.get("vehicle_name")),
+        "vehicle_name": saved_vehicle,
+        "garage_vehicles": _normalize_garage_vehicles(saved.get("garage_vehicles"), saved_vehicle),
+        "language": _normalize_language_code(saved.get("language")),
+        "equipment_packs": _normalize_equipment_packs(saved.get("equipment_packs")),
         "auth_type": saved.get("auth_provider") or account.auth_provider,
         "has_fcm_token": bool(saved.get("fcm_token")),
     }
@@ -893,7 +991,9 @@ async def _anonymize_user_history(uid: str, anon_uid: str, display_name: str) ->
             {"pinpoints.created_by_uid": uid},
             {"checklist.created_by_uid": uid},
             {"checklist.checked_by.uid": uid},
+            {"alerts_history.participant_uid": uid},
             {"alerts_history.participant": uid},
+            {"pings_history.sender_uid": uid},
         ]
     }
     cursor = db_mod.rooms.find(room_query)
@@ -998,6 +1098,29 @@ async def _anonymize_user_history(uid: str, anon_uid: str, display_name: str) ->
             if ah_changed:
                 set_updates["alerts_history"] = new_ah
 
+        raw_pings_hist = room_doc.get("pings_history")
+        if isinstance(raw_pings_hist, list):
+            ph_changed = False
+            new_ph = []
+            for pg in raw_pings_hist:
+                if isinstance(pg, dict) and (
+                    pg.get("sender_uid") == uid
+                    or (display_name and pg.get("sender_name") == display_name)
+                ):
+                    pgc = dict(pg)
+                    pgc["sender_uid"] = anon_uid
+                    pgc["sender_name"] = DELETED_PILOT_LABEL
+                    pgc["sender_vehicle"] = ""
+                    msg = pgc.get("message")
+                    if display_name and isinstance(msg, str) and display_name in msg:
+                        pgc["message"] = msg.replace(display_name, DELETED_PILOT_LABEL)
+                    new_ph.append(pgc)
+                    ph_changed = True
+                else:
+                    new_ph.append(pg)
+            if ph_changed:
+                set_updates["pings_history"] = new_ph
+
         if set_updates:
             set_updates["updated_at"] = now
             await db_mod.rooms.update_one(
@@ -1025,56 +1148,152 @@ async def _anonymize_user_history(uid: str, anon_uid: str, display_name: str) ->
             alert_set["message"] = msg.replace(display_name, DELETED_PILOT_LABEL)
         await db_mod.alerts.update_one({"_id": alert_doc["_id"]}, {"$set": alert_set})
 
+    ping_cursor = db_mod.pings.find({"sender_uid": uid})
+    async for ping_doc in ping_cursor:
+        ping_set: dict[str, Any] = {
+            "sender_uid": anon_uid,
+            "sender_name": DELETED_PILOT_LABEL,
+            "sender_vehicle": "",
+        }
+        msg = ping_doc.get("message")
+        if display_name and isinstance(msg, str) and display_name in msg:
+            ping_set["message"] = msg.replace(display_name, DELETED_PILOT_LABEL)
+        await db_mod.pings.update_one({"_id": ping_doc["_id"]}, {"$set": ping_set})
+
     return rooms_anonymized
 
 
-@router.delete("/v1/convoy/me")
-@router.delete("/convoy/me", include_in_schema=False)
-async def delete_convoy_pilot_account(
+async def _purge_redis_telemetry_and_keys(
+    redis_client: Any,
+    uid: str,
+    uid_hash24: str,
+    closed_room_names: list[str],
+) -> int:
+    """Purge les trames personnelles du pilote dans les streams/clés Redis lors d'une suppression de compte."""
+    if redis_client is None:
+        return 0
+    deleted_entries = 0
+    prefix = f"{uid}:"
+    for stream_name in ("telemetry:stream", "telemetry:alerts"):
+        try:
+            entries = await redis_client.xrange(stream_name, min="-", max="+", count=10_000)
+            ids_to_del = [
+                entry_id
+                for entry_id, fields in (entries or [])
+                if isinstance(fields, dict)
+                and (
+                    fields.get("participant") == uid
+                    or str(fields.get("participant") or "").startswith(prefix)
+                )
+            ]
+            if ids_to_del:
+                deleted_entries += int(await redis_client.xdel(stream_name, *ids_to_del))
+        except Exception as exc:
+            log.debug("Redis stream purge skipped on %s: %s", stream_name, exc)
+
+    for room_name in closed_room_names:
+        if room_name:
+            try:
+                await redis_client.delete(f"session:{room_name}")
+            except Exception:
+                pass
+
+    if hasattr(redis_client, "scan_iter"):
+        for pattern in (f"idem:v1:*:{uid_hash24}:*", f"rl:*:{uid}:*"):
+            try:
+                keys = [k async for k in redis_client.scan_iter(match=pattern, count=200)]
+                if keys:
+                    await redis_client.delete(*keys)
+            except Exception as exc:
+                log.debug("Redis key scan purge skipped (%s): %s", pattern, exc)
+
+    return deleted_entries
+
+
+async def purge_pilot_account_data(
     request: Request,
-    account: Account = Depends(current_account),
-    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
-):
-    """Supprime le compte Waykoo du pilote, quitte ses salons actifs, anonymise son historique partagé et révoque ses jetons."""
+    account: Account,
+    credentials: HTTPAuthorizationCredentials | None,
+) -> dict[str, Any]:
+    """Supprime intégralement les données personnelles du pilote (Mongo + Redis + liens live + FCM) et anonymise l'historique partagé."""
     uid = account.uid
     display_name = account.display_name
     now = datetime.now(UTC)
     uid_digest = hashlib.sha256(uid.encode("utf-8")).hexdigest()
     anon_uid = f"deleted_{uid_digest[:12]}"
+    uid_hash24 = uid_digest[:24]
     redis_client = getattr(request.app.state, "redis", None)
 
-    # 1. Sortie des salons actifs (passation leader ou clôture si dernier participant + LiveKit)
+    # 1. Révocation immédiate des liens publics Live Track créés ou détenus par ce pilote
+    await db_mod.rooms.update_many(
+        {
+            "live_share_token": {"$exists": True},
+            "$or": [
+                {"owner_uid": {"$in": [uid, anon_uid]}},
+                {"live_share_created_by_uid": {"$in": [uid, anon_uid]}},
+            ],
+        },
+        {
+            "$unset": {
+                "live_share_token": "",
+                "live_share_created_at": "",
+                "live_share_expires_at": "",
+                "live_share_created_by_uid": "",
+            },
+            "$set": {"updated_at": now},
+        },
+    )
+
+    # 2. Sortie des salons actifs (passation leader -> V2 ou clôture si dernier participant + LiveKit)
     active_rooms = await db_mod.rooms.find(
         {
             "mode": "convoy",
             "finished": {"$ne": True},
-            "$or": [{"owner_uid": uid}, {"participant_uids": uid}],
+            "$or": [
+                {"owner_uid": uid},
+                {"participant_uids": uid},
+                {f"vehicle_map.{uid}": {"$exists": True}},
+            ],
         },
         {"_id": 0},
     ).to_list(length=200)
     rooms_left = 0
+    closed_room_names: list[str] = []
     for room_doc in active_rooms:
-        await _leave_convoy_room_internal(
+        leave_res = await _leave_convoy_room_internal(
             room_doc,
             uid,
             redis_client,
             keep_open=False,
         )
         rooms_left += 1
+        if leave_res.get("finished"):
+            closed_room_names.append(str(room_doc.get("room_name") or ""))
 
-    # 2. Suppression profil & token FCM (le compte Firebase Auth externe n'est pas supprimé)
+    # 3. Suppression profil, garage, lots d'équipement & token FCM
     await db_mod.users_col.delete_one({"_id": uid})
     _join_failures.pop(uid, None)
+    await db_mod.idempotency_keys.delete_many({"uid_hash": uid_hash24})
 
-    # 3. Suppression des points de télémétrie / traces GPS personnels du pilote
+    # 4. Suppression des points de télémétrie personnels en MongoDB + Redis
     await db_mod.col.delete_many(
         {"$or": [{"participant": uid}, {"participant": {"$regex": f"^{re.escape(uid)}:"}}]}
     )
+    await db_mod.col.update_many(
+        {"telemetry.relayed_by": uid},
+        {"$unset": {"telemetry.relayed_by": ""}},
+    )
+    redis_purged = await _purge_redis_telemetry_and_keys(
+        redis_client,
+        uid,
+        uid_hash24,
+        closed_room_names,
+    )
 
-    # 4. Anonymisation des convois passés et données partagées
+    # 5. Anonymisation des convois passés et données partagées (-> « Pilote supprimé »)
     rooms_anonymized = await _anonymize_user_history(uid, anon_uid, display_name)
 
-    # 5. Révocation immédiate du jeton courant et de toute session antérieure
+    # 6. Révocation immédiate du jeton courant et de toute session antérieure
     raw_token = credentials.credentials if credentials else None
     current_tv: int | None = None
     if isinstance(raw_token, str) and raw_token.startswith("wk1."):
@@ -1086,15 +1305,27 @@ async def delete_convoy_pilot_account(
             current_tv = None
     await revoke_account_tokens(uid, raw_token=raw_token, current_tv=current_tv)
 
-    # 6. Journal d'audit sans donnée personnelle
+    # 7. Journal d'audit sans donnée personnelle
     log.info(
-        "Account deleted audit uid_hash=%s ts=%s rooms_left=%d rooms_anonymized=%d",
+        "Account deleted audit uid_hash=%s ts=%s rooms_left=%d rooms_anonymized=%d redis_purged=%d",
         uid_digest[:16],
         now.isoformat(),
         rooms_left,
         rooms_anonymized,
+        redis_purged,
     )
     return {"deleted": True, "uid": uid}
+
+
+@router.delete("/v1/convoy/me")
+@router.delete("/convoy/me", include_in_schema=False)
+async def delete_convoy_pilot_account(
+    request: Request,
+    account: Account = Depends(current_account),
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+):
+    """Supprime le compte Waykoo du pilote (contrat historique JSON 200 conservé pour compatibilité mobile)."""
+    return await purge_pilot_account_data(request, account, credentials)
 
 
 @router.post("/v1/convoy/auth/google")
@@ -2055,14 +2286,26 @@ async def delete_convoy_checklist_item(
 @router.post("/convoy/rooms/{code_or_room_name}/pinpoints", include_in_schema=False)
 async def add_convoy_pinpoint(
     code_or_room_name: str,
+    request: Request,
     body: dict[str, Any],
     account: Account = Depends(current_account),
 ):
-    """Ajoute un point d'intérêt tactique partagé sur la carte (bivouac, danger, carburant, photo)."""
+    """Ajoute un point d'intérêt tactique partagé sur la carte (idempotent sur 24 h via Idempotency-Key)."""
+    idem_key = extract_idempotency_key(request)
     room_doc = await _find_convoy_room(code_or_room_name, include_finished=True)
     if not can_join_room(account, room_doc):
         raise HTTPException(status_code=403, detail="Accès refusé à ce salon.")
     _assert_convoy_editable(room_doc)
+
+    replay = await get_idempotent_replay(
+        request,
+        uid=account.uid,
+        scope="convoy_pinpoint",
+        target=room_doc["room_name"],
+        idem_key=idem_key,
+    )
+    if replay is not None:
+        return replay
 
     lat = body.get("lat")
     lng = body.get("lng")
@@ -2080,6 +2323,7 @@ async def add_convoy_pinpoint(
         "waypoint": "Point de repère",
     }
     label = str(body.get("label") or default_labels.get(kind, "Repère")).strip()[:80]
+    human_name = _resolve_pilot_human_name(account, room_doc)
     now = datetime.now(UTC)
 
     pinpoints: list[dict[str, Any]] = [
@@ -2092,7 +2336,7 @@ async def add_convoy_pinpoint(
         "lat": round(float(lat), 6),
         "lng": round(float(lng), 6),
         "created_by_uid": account.uid,
-        "created_by_name": account.display_name,
+        "created_by_name": human_name,
         "created_at": now.isoformat(),
     }
     pinpoints.append(new_pin)
@@ -2106,7 +2350,7 @@ async def add_convoy_pinpoint(
         await notify_convoy_participants(
             room_doc,
             exclude_uid=account.uid,
-            title=f"Danger signalé — {account.display_name}",
+            title=f"Danger signalé — {human_name}",
             body=label,
             data={
                 "event": "convoy_pinpoint_danger",
@@ -2116,12 +2360,20 @@ async def add_convoy_pinpoint(
             },
             high_priority=True,
         )
-    return {
+    response_body = {
         "room_name": room_doc["room_name"],
         "access_code": room_doc.get("access_code"),
         "pinpoint": new_pin,
         "pinpoints": pinpoints,
     }
+    return await save_idempotent_response(
+        request,
+        uid=account.uid,
+        scope="convoy_pinpoint",
+        target=room_doc["room_name"],
+        idem_key=idem_key,
+        response_body=response_body,
+    )
 
 
 @router.delete("/v1/convoy/rooms/{code_or_room_name}/pinpoints/{pin_id}")
@@ -2295,20 +2547,187 @@ async def sync_convoy_telemetry_batch(
     }
 
 
+@router.post("/v1/convoy/rooms/{code_or_room_name}/pings")
+@router.post("/v1/convoy/rooms/{code_or_room_name}/quick-pings", include_in_schema=False)
+@router.post("/convoy/rooms/{code_or_room_name}/pings", include_in_schema=False)
+@router.post("/convoy/rooms/{code_or_room_name}/quick-pings", include_in_schema=False)
+async def send_convoy_quick_ping(
+    code_or_room_name: str,
+    request: Request,
+    body: dict[str, Any] = Body(default_factory=dict),
+    account: Account = Depends(current_account),
+):
+    """Émet un quick-ping tactique au convoi avec déduplication 24 h via Idempotency-Key."""
+    idem_key = extract_idempotency_key(request)
+    room_doc = await _find_convoy_room(code_or_room_name, include_finished=True)
+    if not can_join_room(account, room_doc):
+        raise HTTPException(status_code=403, detail="Accès refusé à ce salon.")
+    _assert_convoy_editable(room_doc)
+
+    is_leader = account.uid == room_doc.get("owner_uid") or account.platform_admin
+    vmap = room_doc.get("vehicle_map") if isinstance(room_doc.get("vehicle_map"), dict) else {}
+    v_entry = vmap.get(account.uid) if isinstance(vmap.get(account.uid), dict) else {}
+    role = str(v_entry.get("role") or ("leader" if is_leader else "member")).strip().lower()
+    if role == "observer" and not is_leader:
+        raise HTTPException(
+            status_code=403,
+            detail="Les observateurs en lecture seule ne peuvent pas émettre de quick-ping.",
+        )
+
+    room_name = room_doc["room_name"]
+    replay = await get_idempotent_replay(
+        request,
+        uid=account.uid,
+        scope="convoy_ping",
+        target=room_name,
+        idem_key=idem_key,
+    )
+    if replay is not None:
+        return replay
+
+    raw_code = str(body.get("code") or body.get("preset") or body.get("type") or "").strip().lower()
+    if not raw_code or not re.fullmatch(r"[a-z0-9_-]{2,40}", raw_code):
+        raise HTTPException(
+            status_code=422,
+            detail="Un code de quick-ping valide (ex: all_ok, pause_5, obstacle_slow, sand_strap, fuel_check, regroup) est requis.",
+        )
+
+    preset_msg, preset_warn = QUICK_PING_PRESETS.get(raw_code, ("", False))
+    human_name = _resolve_pilot_human_name(account, room_doc)
+    raw_msg = str(body.get("message") or "").strip()
+    clean_msg = (
+        _sanitize_alert_text(raw_msg, uid=account.uid, replacement=human_name)[:180]
+        if raw_msg
+        else (preset_msg or f"Ping {raw_code}")
+    )
+
+    lat = body.get("lat")
+    lng = body.get("lng")
+    valid_lat = (
+        round(float(lat), 6)
+        if isinstance(lat, (int, float)) and not isinstance(lat, bool) and -90.0 <= float(lat) <= 90.0
+        else None
+    )
+    valid_lng = (
+        round(float(lng), 6)
+        if isinstance(lng, (int, float)) and not isinstance(lng, bool) and -180.0 <= float(lng) <= 180.0
+        else None
+    )
+    if valid_lat is None or valid_lng is None:
+        valid_lat, valid_lng = None, None
+
+    now = datetime.now(UTC)
+    now_iso = _to_iso_utc(now) or now.isoformat()
+    now_ms = now.timestamp() * 1000.0
+    raw_ping_id = str(body.get("id") or "").strip()
+    ping_id = (
+        raw_ping_id[:64]
+        if raw_ping_id and re.fullmatch(r"[A-Za-z0-9_.:-]{4,64}", raw_ping_id)
+        else f"ping_{uuid.uuid4().hex[:10]}"
+    )
+    is_warning = bool(body.get("is_warning", preset_warn))
+    vehicle_name = clean_vehicle_name(v_entry.get("vehicle_name") or account.vehicle_name)
+
+    ping_record = {
+        "id": ping_id,
+        "room_name": room_name,
+        "access_code": _extract_access_code(room_doc),
+        "code": raw_code,
+        "message": clean_msg,
+        "is_warning": is_warning,
+        "sender_uid": account.uid,
+        "sender_name": human_name,
+        "sender_vehicle": vehicle_name,
+        "lat": valid_lat,
+        "lng": valid_lng,
+        "ts": now_ms,
+        "created_at": now_iso,
+        "inserted_at": now,
+    }
+    archived_ping = {k: v for k, v in ping_record.items() if k != "inserted_at"}
+
+    await db_mod.pings.insert_one(dict(ping_record))
+    await db_mod.rooms.update_one(
+        {"room_name": room_name},
+        {
+            "$set": {"updated_at": now},
+            "$push": {
+                "pings_history": {
+                    "$each": [archived_ping],
+                    "$slice": -200,
+                }
+            },
+        },
+    )
+
+    if is_warning:
+        await notify_convoy_participants(
+            room_doc,
+            exclude_uid=account.uid,
+            title=f"Message convoi — {human_name}",
+            body=clean_msg,
+            data={
+                "event": "convoy_quick_ping",
+                "room_name": room_name,
+                "access_code": str(_extract_access_code(room_doc) or ""),
+                "ping_code": raw_code,
+                "ping_id": ping_id,
+            },
+            high_priority=True,
+        )
+
+    public_ping = {
+        "id": ping_id,
+        "code": raw_code,
+        "message": clean_msg,
+        "is_warning": is_warning,
+        "sender_name": human_name,
+        "sender_vehicle": vehicle_name,
+        "lat": valid_lat,
+        "lng": valid_lng,
+        "created_at": now_iso,
+    }
+    response_body = {
+        "room_name": room_name,
+        "access_code": _extract_access_code(room_doc),
+        "ping": public_ping,
+    }
+    return await save_idempotent_response(
+        request,
+        uid=account.uid,
+        scope="convoy_ping",
+        target=room_name,
+        idem_key=idem_key,
+        response_body=response_body,
+    )
+
+
 @router.post("/v1/convoy/rooms/{code_or_room_name}/sos")
 @router.post("/convoy/rooms/{code_or_room_name}/sos", include_in_schema=False)
 async def trigger_convoy_sos(
     code_or_room_name: str,
+    request: Request,
     body: dict[str, Any],
     account: Account = Depends(current_account),
 ):
-    """Déclenche ou lève une alerte SOS / incident pour un véhicule du convoi."""
+    """Déclenche ou lève une alerte SOS / incident pour un véhicule du convoi (idempotent sur 24 h via Idempotency-Key)."""
+    idem_key = extract_idempotency_key(request)
     room_doc = await _find_convoy_room(code_or_room_name)
     if not can_join_room(account, room_doc):
         raise HTTPException(status_code=403, detail="Accès refusé à ce salon.")
 
-    alert_type = str(body.get("type") or "sos").strip().lower()
     room_name = room_doc["room_name"]
+    replay = await get_idempotent_replay(
+        request,
+        uid=account.uid,
+        scope="convoy_sos",
+        target=room_name,
+        idem_key=idem_key,
+    )
+    if replay is not None:
+        return replay
+
+    alert_type = str(body.get("type") or "sos").strip().lower()
     now = datetime.now(UTC)
     now_ms = now.timestamp() * 1000.0
 
@@ -2320,7 +2739,15 @@ async def trigger_convoy_sos(
                 "$set": {"updated_at": now},
             },
         )
-        return {"room_name": room_name, "uid": account.uid, "active_alert": None}
+        clear_body = {"room_name": room_name, "uid": account.uid, "active_alert": None}
+        return await save_idempotent_response(
+            request,
+            uid=account.uid,
+            scope="convoy_sos",
+            target=room_name,
+            idem_key=idem_key,
+            response_body=clear_body,
+        )
 
     source = _normalize_sos_source(body.get("source"))
     raw_g_force = body.get("g_force")
@@ -2423,7 +2850,15 @@ async def trigger_convoy_sos(
         data=push_data,
         high_priority=True,
     )
-    return {"room_name": room_name, "uid": account.uid, "active_alert": alert_payload}
+    sos_response = {"room_name": room_name, "uid": account.uid, "active_alert": alert_payload}
+    return await save_idempotent_response(
+        request,
+        uid=account.uid,
+        scope="convoy_sos",
+        target=room_name,
+        idem_key=idem_key,
+        response_body=sos_response,
+    )
 
 
 @router.post("/v1/convoy/rooms/{code_or_room_name}/share-link")
@@ -2478,6 +2913,7 @@ async def create_convoy_live_share_link(
             {
                 "$set": {
                     "live_share_token": token,
+                    "live_share_created_by_uid": account.uid,
                     "live_share_created_at": now,
                     "live_share_expires_at": default_expiry,
                     "updated_at": now,

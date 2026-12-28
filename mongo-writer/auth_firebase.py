@@ -634,6 +634,27 @@ async def current_account(claims: dict = Depends(firebase_user)) -> Account:
     )
 
 
+async def account_for_idempotent_delete(claims: dict = Depends(firebase_user)) -> Account:
+    """Valide la signature et l'expiration du Bearer token (401 sinon), tout en autorisant un rejeu idempotent après suppression."""
+    uid = claims["uid"]
+    email = (claims.get("email") or "").strip().lower() or None
+    email_verified = bool(claims.get("email_verified", True))
+    platform_admin = bool(claims.get("platform_admin"))
+    claim_photo = (claims.get("photo_url") or claims.get("picture") or "").strip() or None
+    user_doc = await db_mod.users_col.find_one({"_id": uid})
+    return Account(
+        uid=uid,
+        email=email,
+        email_verified=email_verified,
+        platform_admin=platform_admin,
+        user_doc=user_doc,
+        claim_name=claims.get("name"),
+        claim_vehicle=claims.get("vehicle_name"),
+        claim_photo_url=claim_photo,
+        claim_auth_provider=claims.get("auth_provider"),
+    )
+
+
 def can_join_room(account: Account, room: dict) -> bool:
     if account.platform_admin:
         return True

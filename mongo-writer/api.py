@@ -21,14 +21,16 @@ import httpx
 import redis.asyncio as aioredis
 
 import db as db_mod
-from core_config import REDIS_URL
+from core_config import LK_KEY, LK_SECRET, LK_URL, REDIS_URL
 from db import ensure_indexes
 from routers import (
     convoy_rooms,
+    legal_pages,
     live_rooms,
     live_token,
     live_track,
     offline_maps,
+    pilot,
     # Enregistrements vidéo Egress/MinIO mis de côté
     # recordings,
     routing,
@@ -128,10 +130,13 @@ app.add_middleware(
     allow_origins=_CORS_ORIGINS,
     allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "If-None-Match"],
+    allow_headers=["Authorization", "Content-Type", "If-None-Match", "Idempotency-Key"],
+    expose_headers=["ETag", "Idempotency-Key", "Idempotency-Replayed", "Retry-After"],
 )
 
 app.include_router(convoy_rooms.router)
+app.include_router(pilot.router)
+app.include_router(legal_pages.router)
 app.include_router(live_rooms.router)
 app.include_router(live_token.router)
 app.include_router(live_track.router)
@@ -142,9 +147,84 @@ app.include_router(routing.router)
 app.include_router(vehicles.router)
 
 
+def _http_livekit_url(raw_url: str) -> str:
+    cleaned = (raw_url or "http://livekit:7880").strip()
+    if cleaned.startswith("ws://"):
+        return "http://" + cleaned[5:]
+    if cleaned.startswith("wss://"):
+        return "https://" + cleaned[6:]
+    return cleaned
+
+
+async def check_livekit_health(timeout_s: float = 2.0) -> str:
+    """Vérifie la joignabilité et l'authentification du serveur LiveKit SFU (`ok` ou `down`)."""
+    from livekit import api as lkapi
+    from livekit.protocol import room as proto_room
+
+    lk = None
+    try:
+        lk = lkapi.LiveKitAPI(_http_livekit_url(LK_URL), LK_KEY, LK_SECRET)
+        await asyncio.wait_for(
+            lk.room.list_rooms(proto_room.ListRoomsRequest()),
+            timeout=timeout_s,
+        )
+        return "ok"
+    except Exception:
+        return "down"
+    finally:
+        if lk is not None:
+            try:
+                await lk.aclose()
+            except Exception:
+                pass
+
+
 @app.get("/health", tags=["system"])
 async def health():
     return {"status": "ok", "service": "waykoo-convoy-api", "ts": time.time()}
+
+
+@app.get("/v1/health", tags=["system"])
+async def v1_health(request: Request):
+    """Diagnostic santé mobile Vague A : retourne l'état `ok|down` de LiveKit, MongoDB et Redis."""
+    mongo_status = "down"
+    redis_status = "down"
+
+    async def _probe_mongo() -> str:
+        try:
+            await asyncio.wait_for(db_mod.mongo.admin.command("ping"), timeout=2.0)
+            return "ok"
+        except Exception:
+            return "down"
+
+    async def _probe_redis() -> str:
+        redis_client = getattr(request.app.state, "redis", None)
+        if redis_client is None:
+            return "down"
+        try:
+            await asyncio.wait_for(redis_client.ping(), timeout=2.0)
+            return "ok"
+        except Exception:
+            return "down"
+
+    livekit_status, mongo_status, redis_status = await asyncio.gather(
+        check_livekit_health(timeout_s=2.0),
+        _probe_mongo(),
+        _probe_redis(),
+    )
+    overall_ok = (
+        livekit_status == "ok"
+        and mongo_status == "ok"
+        and redis_status == "ok"
+    )
+    return {
+        "status": "ok" if overall_ok else "degraded",
+        "service": "waykoo-convoy-api",
+        "livekit": livekit_status,
+        "mongo": mongo_status,
+        "redis": redis_status,
+        "ts": time.time(),
+    }
 
 
 @app.get("/ready", tags=["system"])

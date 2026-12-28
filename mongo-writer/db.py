@@ -17,9 +17,12 @@ col = db.telemetry
 recs = db.recordings
 sess = db.sessions
 alerts = db.alerts
+pings = db.quick_pings
 rooms = db.room_state
 users_col = db.users
 token_revocations = db.token_revocations
+idempotency_keys = db.idempotency_keys
+account_deletion_requests = db.account_deletion_requests
 
 
 async def ensure_indexes() -> None:
@@ -45,6 +48,14 @@ async def ensure_indexes() -> None:
         if ttl_s > 0:
             await col.create_index([("inserted_at", 1)], expireAfterSeconds=ttl_s)
         await alerts.create_index([("room_name", 1), ("ts", -1)])
+        await alerts.create_index([("participant_uid", 1), ("ts", -1)])
+        await pings.create_index([("room_name", 1), ("ts", -1)])
+        await pings.create_index([("sender_uid", 1), ("ts", -1)])
+        await idempotency_keys.create_index(
+            [("created_at", 1)],
+            expireAfterSeconds=86400,
+        )
+        await account_deletion_requests.create_index([("created_at", -1)])
         try:
             existing_alert_indexes = await alerts.index_information()
             for idx_name, idx_meta in existing_alert_indexes.items():

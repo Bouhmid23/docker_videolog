@@ -40,15 +40,20 @@ def mock_claims():
 async def client(mock_claims):
     mock_client = AsyncMongoMockClient()
     mock_db = mock_client["waykoo_test"]
+    prev_mongo = db_mod.mongo
+    db_mod.mongo = mock_client
 
     mapping = {
         "col": mock_db.telemetry,
         "recs": mock_db.recordings,
         "sess": mock_db.sessions,
         "alerts": mock_db.alerts,
+        "pings": mock_db.quick_pings,
         "rooms": mock_db.room_state,
         "users_col": mock_db.users,
         "token_revocations": mock_db.token_revocations,
+        "idempotency_keys": mock_db.idempotency_keys,
+        "account_deletion_requests": mock_db.account_deletion_requests,
     }
     for attr, coll in mapping.items():
         setattr(db_mod, attr, coll)
@@ -67,5 +72,6 @@ async def client(mock_claims):
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
 
+    db_mod.mongo = prev_mongo
     reset_memory_rate_limits()
     api_mod.app.dependency_overrides.clear()
