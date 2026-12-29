@@ -1,4 +1,6 @@
 """Routes /v1/convoy/* : authentification rapide, salons par code d'accès unique, suivi GPS et bascule LoRa Mesh."""
+import base64
+import binascii
 from datetime import UTC, datetime, timedelta
 import hashlib
 from html import escape as xml_escape
@@ -63,6 +65,144 @@ def _rate_limit_int(env_name: str, default: int) -> int:
 ALLOWED_COHESION_PROFILES = ("urban", "touring", "raid")
 DEFAULT_COHESION_PROFILE = "raid"
 ALLOWED_SOS_SOURCES = ("manual", "auto_crash", "inactivity")
+MAX_PINPOINT_PHOTO_BYTES = 150 * 1024  # 150 Ko max après décodage
+MAX_PINPOINT_PHOTO_B64_CHARS = 260_000
+JPEG_SOI_MAGIC = b"\xff\xd8\xff"
+
+
+def _decode_and_validate_pinpoint_jpeg(raw_b64: Any) -> tuple[bytes, str] | None:
+    """Valide un champ optionnel `photo_base64` (JPEG `FF D8 FF`, <= 150 Ko décodé) et renvoie `(bytes, base64_canonique)`."""
+    if raw_b64 is None:
+        return None
+    if not isinstance(raw_b64, str):
+        raise HTTPException(
+            status_code=422,
+            detail="photo_base64 doit être une chaîne Base64.",
+        )
+    cleaned = raw_b64.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > MAX_PINPOINT_PHOTO_B64_CHARS:
+        raise HTTPException(
+            status_code=422,
+            detail="photo_base64 dépasse la taille maximale autorisée de 150 Ko après décodage.",
+        )
+    if cleaned[:5].lower() == "data:":
+        cleaned = re.sub(r"^data:[^;]+;base64,", "", cleaned, count=1, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s+", "", cleaned)
+    if not cleaned:
+        return None
+
+    # Tolérer les variantes Base64 URL-safe tout en ré-encodant en RFC 4648 standard
+    std_b64 = cleaned.replace("-", "+").replace("_", "/")
+    rem = len(std_b64) % 4
+    if rem == 1:
+        raise HTTPException(
+            status_code=422,
+            detail="photo_base64 invalide (encodage Base64 corrompu).",
+        )
+    if rem:
+        std_b64 += "=" * (4 - rem)
+
+    try:
+        raw_bytes = base64.b64decode(std_b64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise HTTPException(
+            status_code=422,
+            detail="photo_base64 invalide (encodage Base64 corrompu).",
+        ) from exc
+
+    if len(raw_bytes) > MAX_PINPOINT_PHOTO_BYTES:
+        raise HTTPException(
+            status_code=422,
+            detail="photo_base64 dépasse la taille maximale autorisée de 150 Ko après décodage.",
+        )
+    if len(raw_bytes) < 4 or not raw_bytes.startswith(JPEG_SOI_MAGIC):
+        raise HTTPException(
+            status_code=422,
+            detail="photo_base64 doit être une image JPEG valide (en-tête FF D8 FF requis).",
+        )
+
+    canonical_b64 = base64.b64encode(raw_bytes).decode("ascii")
+    return raw_bytes, canonical_b64
+
+
+def _build_pinpoint_photo_url(
+    room_name: str,
+    pin_id: str,
+    request: Request | None = None,
+) -> str:
+    path = f"/v1/convoy/rooms/{room_name}/pinpoints/{pin_id}/photo.jpg"
+    public_base = str(os.environ.get("WAYKOO_PUBLIC_API_URL") or "").strip().rstrip("/")
+    if public_base:
+        return f"{public_base}{path}"
+    if request is not None:
+        fwd_proto = (request.headers.get("x-forwarded-proto") or "").split(",", 1)[0].strip()
+        fwd_host = (
+            request.headers.get("x-forwarded-host")
+            or request.headers.get("host")
+            or ""
+        ).split(",", 1)[0].strip()
+        if fwd_proto and fwd_host:
+            return f"{fwd_proto}://{fwd_host}{path}"
+        base = str(request.base_url).rstrip("/")
+        if base:
+            return f"{base}{path}"
+    return path
+
+
+def _serialize_pinpoint_dto(
+    pin: dict[str, Any],
+    *,
+    room_name: str,
+    photo_b64: str = "",
+    request: Request | None = None,
+) -> dict[str, Any]:
+    out = {k: v for k, v in pin.items() if k != "has_photo"}
+    pin_id = str(out.get("id") or "").strip()
+    resolved_b64 = str(photo_b64 or out.get("photo_base64") or "").strip()
+    raw_url = str(out.get("photo_url") or "").strip()
+    has_photo = bool(resolved_b64 or raw_url or pin.get("has_photo"))
+    if has_photo and not raw_url and room_name and pin_id:
+        raw_url = _build_pinpoint_photo_url(room_name, pin_id, request)
+    out["photo_url"] = raw_url if has_photo else ""
+    out["photo_base64"] = resolved_b64
+    return out
+
+
+async def _hydrate_room_pinpoints(
+    room_doc: dict[str, Any],
+    request: Request | None = None,
+) -> list[dict[str, Any]]:
+    """Hydrate les repères tactiques d'un salon avec `photo_base64` et `photo_url` pour TacticalPinpointDto."""
+    raw_pins = room_doc.get("pinpoints")
+    if not isinstance(raw_pins, list) or not raw_pins:
+        return []
+    room_name = str(room_doc.get("room_name") or "").strip()
+    media_by_pin_id: dict[str, str] = {}
+    if room_name:
+        media_docs = await db_mod.pinpoint_media.find(
+            {"room_name": room_name},
+            {"_id": 0, "pin_id": 1, "photo_base64": 1},
+        ).to_list(length=200)
+        for m in media_docs:
+            if isinstance(m, dict) and m.get("pin_id") and m.get("photo_base64"):
+                media_by_pin_id[str(m["pin_id"])] = str(m["photo_base64"])
+
+    hydrated: list[dict[str, Any]] = []
+    for p in raw_pins:
+        if not isinstance(p, dict):
+            continue
+        pin_id = str(p.get("id") or "").strip()
+        hydrated.append(
+            _serialize_pinpoint_dto(
+                p,
+                room_name=room_name,
+                photo_b64=media_by_pin_id.get(pin_id, ""),
+                request=request,
+            )
+        )
+    return hydrated
 QUICK_PING_PRESETS: dict[str, tuple[str, bool]] = {
     "all_ok": ("Tout va bien, prêt à rouler.", False),
     "pause_5": ("Demande une courte pause (5 min).", False),
@@ -1028,6 +1168,40 @@ async def _anonymize_user_history(uid: str, anon_uid: str, display_name: str) ->
         if room_doc.get("ended_by_uid") == uid:
             set_updates["ended_by_uid"] = anon_uid
 
+        raw_summary = room_doc.get("summary")
+        if isinstance(raw_summary, dict):
+            sum_copy = dict(raw_summary)
+            sum_changed = False
+            v_dists = sum_copy.get("vehicle_distances_km")
+            if isinstance(v_dists, dict) and uid in v_dists:
+                new_dists = {k: v for k, v in v_dists.items() if k != uid}
+                new_dists[anon_uid] = v_dists[uid]
+                sum_copy["vehicle_distances_km"] = new_dists
+                sum_changed = True
+            for obd_map_key in (
+                "vehicle_max_engine_temp_c",
+                "vehicle_min_battery_v",
+                "vehicle_obd",
+            ):
+                obd_map = sum_copy.get(obd_map_key)
+                if isinstance(obd_map, dict) and uid in obd_map:
+                    cleaned_map = {k: v for k, v in obd_map.items() if k != uid}
+                    if cleaned_map:
+                        sum_copy[obd_map_key] = cleaned_map
+                    else:
+                        sum_copy.pop(obd_map_key, None)
+                    sum_changed = True
+            if sum_changed:
+                if isinstance(sum_copy.get("vehicle_max_engine_temp_c"), dict) and sum_copy["vehicle_max_engine_temp_c"]:
+                    sum_copy["max_engine_temp_c"] = max(sum_copy["vehicle_max_engine_temp_c"].values())
+                else:
+                    sum_copy.pop("max_engine_temp_c", None)
+                if isinstance(sum_copy.get("vehicle_min_battery_v"), dict) and sum_copy["vehicle_min_battery_v"]:
+                    sum_copy["min_battery_v"] = min(sum_copy["vehicle_min_battery_v"].values())
+                else:
+                    sum_copy.pop("min_battery_v", None)
+                set_updates["summary"] = sum_copy
+
         raw_pins = room_doc.get("pinpoints")
         if isinstance(raw_pins, list):
             pins_changed = False
@@ -1159,6 +1333,11 @@ async def _anonymize_user_history(uid: str, anon_uid: str, display_name: str) ->
         if display_name and isinstance(msg, str) and display_name in msg:
             ping_set["message"] = msg.replace(display_name, DELETED_PILOT_LABEL)
         await db_mod.pings.update_one({"_id": ping_doc["_id"]}, {"$set": ping_set})
+
+    await db_mod.pinpoint_media.update_many(
+        {"created_by_uid": uid},
+        {"$set": {"created_by_uid": anon_uid}},
+    )
 
     return rooms_anonymized
 
@@ -1811,7 +1990,7 @@ async def join_convoy_room_by_code(
             or _compute_route_distance_km(planned_route)
         ),
         "checklist": list(updated_doc.get("checklist") or []),
-        "pinpoints": list(updated_doc.get("pinpoints") or []),
+        "pinpoints": await _hydrate_room_pinpoints(updated_doc, request),
         "livekit_url": LK_PUB_URL,
         "livekit_token": lk_token,
         "identity": account.uid,
@@ -1920,6 +2099,7 @@ async def set_convoy_room_lock(
 @router.get("/convoy/rooms/{code_or_room_name}", include_in_schema=False)
 async def get_convoy_room_state(
     code_or_room_name: str,
+    request: Request,
     account: Account = Depends(current_account),
 ):
     """Retourne l'état complet du convoi : participants, dernières positions GPS connues et alertes actives."""
@@ -2009,7 +2189,7 @@ async def get_convoy_room_state(
             or _compute_route_distance_km(planned_route)
         ),
         "checklist": checklist,
-        "pinpoints": list(room_doc.get("pinpoints") or []),
+        "pinpoints": await _hydrate_room_pinpoints(room_doc, request),
         "summary": room_doc.get("summary"),
         "participants": participants,
         "latest_positions": latest_positions,
@@ -2323,14 +2503,41 @@ async def add_convoy_pinpoint(
         "waypoint": "Point de repère",
     }
     label = str(body.get("label") or default_labels.get(kind, "Repère")).strip()[:80]
+    validated_photo = _decode_and_validate_pinpoint_jpeg(body.get("photo_base64"))
     human_name = _resolve_pilot_human_name(account, room_doc)
     now = datetime.now(UTC)
+    room_name = room_doc["room_name"]
+    pin_id = f"pin_{uuid.uuid4().hex[:8]}"
+
+    photo_b64 = ""
+    photo_url = ""
+    if validated_photo is not None:
+        raw_jpeg_bytes, photo_b64 = validated_photo
+        photo_url = _build_pinpoint_photo_url(room_name, pin_id, request)
+        await db_mod.pinpoint_media.update_one(
+            {"room_name": room_name, "pin_id": pin_id},
+            {
+                "$set": {
+                    "room_name": room_name,
+                    "pin_id": pin_id,
+                    "mime_type": "image/jpeg",
+                    "size_bytes": len(raw_jpeg_bytes),
+                    "sha256": hashlib.sha256(raw_jpeg_bytes).hexdigest(),
+                    "photo_base64": photo_b64,
+                    "created_by_uid": account.uid,
+                    "created_at": now,
+                }
+            },
+            upsert=True,
+        )
 
     pinpoints: list[dict[str, Any]] = [
-        dict(p) for p in (room_doc.get("pinpoints") or []) if isinstance(p, dict)
+        {k: v for k, v in p.items() if k != "photo_base64"}
+        for p in (room_doc.get("pinpoints") or [])
+        if isinstance(p, dict)
     ]
-    new_pin = {
-        "id": f"pin_{uuid.uuid4().hex[:8]}",
+    stored_pin: dict[str, Any] = {
+        "id": pin_id,
         "kind": kind,
         "label": label,
         "lat": round(float(lat), 6),
@@ -2338,12 +2545,26 @@ async def add_convoy_pinpoint(
         "created_by_uid": account.uid,
         "created_by_name": human_name,
         "created_at": now.isoformat(),
+        "photo_url": photo_url,
     }
-    pinpoints.append(new_pin)
-    pinpoints = pinpoints[-100:]
+    if photo_b64:
+        stored_pin["has_photo"] = True
+
+    pinpoints.append(stored_pin)
+    if len(pinpoints) > 100:
+        evicted_ids = [
+            str(p.get("id"))
+            for p in pinpoints[:-100]
+            if isinstance(p, dict) and p.get("id")
+        ]
+        pinpoints = pinpoints[-100:]
+        if evicted_ids:
+            await db_mod.pinpoint_media.delete_many(
+                {"room_name": room_name, "pin_id": {"$in": evicted_ids}}
+            )
 
     await db_mod.rooms.update_one(
-        {"room_name": room_doc["room_name"]},
+        {"room_name": room_name},
         {"$set": {"pinpoints": pinpoints, "updated_at": now}},
     )
     if kind == "danger":
@@ -2354,25 +2575,94 @@ async def add_convoy_pinpoint(
             body=label,
             data={
                 "event": "convoy_pinpoint_danger",
-                "room_name": room_doc["room_name"],
+                "room_name": room_name,
                 "access_code": str(_extract_access_code(room_doc) or ""),
-                "pin_id": new_pin["id"],
+                "pin_id": pin_id,
             },
             high_priority=True,
         )
+
+    updated_room_view = {**room_doc, "pinpoints": pinpoints}
+    hydrated_pinpoints = await _hydrate_room_pinpoints(updated_room_view, request)
+    hydrated_new_pin = next(
+        (p for p in hydrated_pinpoints if p.get("id") == pin_id),
+        _serialize_pinpoint_dto(
+            stored_pin,
+            room_name=room_name,
+            photo_b64=photo_b64,
+            request=request,
+        ),
+    )
     response_body = {
-        "room_name": room_doc["room_name"],
+        "room_name": room_name,
         "access_code": room_doc.get("access_code"),
-        "pinpoint": new_pin,
-        "pinpoints": pinpoints,
+        "pinpoint": hydrated_new_pin,
+        "pinpoints": hydrated_pinpoints,
     }
     return await save_idempotent_response(
         request,
         uid=account.uid,
         scope="convoy_pinpoint",
-        target=room_doc["room_name"],
+        target=room_name,
         idem_key=idem_key,
         response_body=response_body,
+    )
+
+
+@router.get("/v1/convoy/rooms/{code_or_room_name}/pinpoints/{pin_id}/photo.jpg")
+@router.get("/v1/convoy/rooms/{code_or_room_name}/pinpoints/{pin_id}/photo", include_in_schema=False)
+@router.get("/convoy/rooms/{code_or_room_name}/pinpoints/{pin_id}/photo.jpg", include_in_schema=False)
+@router.get("/convoy/rooms/{code_or_room_name}/pinpoints/{pin_id}/photo", include_in_schema=False)
+async def get_convoy_pinpoint_photo(
+    code_or_room_name: str,
+    pin_id: str,
+    request: Request,
+    account: Account = Depends(current_account),
+):
+    """Sert la photo JPEG compressée d'un repère tactique aux participants du convoi (actif ou terminé)."""
+    room_doc = await _find_convoy_room(code_or_room_name, include_finished=True)
+    if not can_join_room(account, room_doc):
+        raise HTTPException(status_code=403, detail="Accès refusé à ce salon.")
+
+    room_name = room_doc["room_name"]
+    media_doc = await db_mod.pinpoint_media.find_one(
+        {"room_name": room_name, "pin_id": pin_id},
+        {"_id": 0, "photo_base64": 1, "sha256": 1},
+    )
+    raw_b64 = str((media_doc or {}).get("photo_base64") or "").strip()
+    if not raw_b64:
+        inline_pin = next(
+            (
+                p
+                for p in (room_doc.get("pinpoints") or [])
+                if isinstance(p, dict) and p.get("id") == pin_id
+            ),
+            None,
+        )
+        raw_b64 = str((inline_pin or {}).get("photo_base64") or "").strip()
+    if not raw_b64:
+        raise HTTPException(status_code=404, detail="Aucune photo associée à ce repère.")
+
+    try:
+        jpeg_bytes = base64.b64decode(raw_b64)
+    except (binascii.Error, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="Photo introuvable.") from exc
+
+    digest = str((media_doc or {}).get("sha256") or hashlib.sha256(jpeg_bytes).hexdigest())
+    etag = f'"{digest}"'
+    if_none_match = (request.headers.get("if-none-match") or "").strip()
+    if if_none_match and etag in [t.strip() for t in if_none_match.split(",")]:
+        return Response(
+            status_code=304,
+            headers={"ETag": etag, "Cache-Control": "private, max-age=86400"},
+        )
+    return Response(
+        content=jpeg_bytes,
+        media_type="image/jpeg",
+        headers={
+            "ETag": etag,
+            "Cache-Control": "private, max-age=86400",
+        },
     )
 
 
@@ -2381,6 +2671,7 @@ async def add_convoy_pinpoint(
 async def delete_convoy_pinpoint(
     code_or_room_name: str,
     pin_id: str,
+    request: Request,
     account: Account = Depends(current_account),
 ):
     """Supprime un point d'intérêt tactique de la carte."""
@@ -2406,11 +2697,18 @@ async def delete_convoy_pinpoint(
         {"room_name": room_doc["room_name"]},
         {"$set": {"pinpoints": new_pins, "updated_at": now}},
     )
+    await db_mod.pinpoint_media.delete_one(
+        {"room_name": room_doc["room_name"], "pin_id": pin_id}
+    )
+    hydrated_pins = await _hydrate_room_pinpoints(
+        {**room_doc, "pinpoints": new_pins},
+        request,
+    )
     return {
         "room_name": room_doc["room_name"],
         "access_code": room_doc.get("access_code"),
         "deleted_id": pin_id,
-        "pinpoints": new_pins,
+        "pinpoints": hydrated_pins,
     }
 
 
@@ -2483,8 +2781,25 @@ async def sync_convoy_telemetry_batch(
             "gps": gps_doc,
         }
         for optional_key in ("battery_v", "temp_c", "rssi_dbm", "snr_db", "seq_num", "ttl_hops"):
-            if pt.get(optional_key) is not None:
-                tele_doc[optional_key] = pt[optional_key]
+            raw_opt = pt.get(optional_key)
+            if raw_opt is None or isinstance(raw_opt, bool):
+                continue
+            if optional_key == "battery_v":
+                try:
+                    b_val = float(raw_opt)
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(b_val):
+                    tele_doc["battery_v"] = round(b_val, 2)
+            elif optional_key == "temp_c":
+                try:
+                    t_val = float(raw_opt)
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(t_val):
+                    tele_doc["temp_c"] = int(t_val) if t_val.is_integer() else round(t_val, 1)
+            else:
+                tele_doc[optional_key] = raw_opt
         if relayed_by:
             tele_doc["relayed_by"] = relayed_by
 
@@ -2989,6 +3304,8 @@ async def _compute_convoy_summary_and_tracks(
     raw_docs = await cursor.to_list(length=10_000)
 
     by_vehicle: dict[str, list[dict[str, Any]]] = {}
+    vehicle_max_temp_raw: dict[str, float] = {}
+    vehicle_min_batt_raw: dict[str, float] = {}
     max_speed = 0.0
     max_alt: float | None = None
     min_alt: float | None = None
@@ -2998,6 +3315,32 @@ async def _compute_convoy_summary_and_tracks(
         if not raw_p:
             continue
         tele = doc.get("telemetry") if isinstance(doc.get("telemetry"), dict) else {}
+
+        # Mesures OBD-II ELM327 (température liquide refroidissement °C et tension batterie V)
+        raw_temp = tele.get("temp_c")
+        if (
+            isinstance(raw_temp, (int, float))
+            and not isinstance(raw_temp, bool)
+            and math.isfinite(float(raw_temp))
+        ):
+            t_val = float(raw_temp)
+            if -60.0 <= t_val <= 215.0:
+                prev_t = vehicle_max_temp_raw.get(raw_p)
+                if prev_t is None or t_val > prev_t:
+                    vehicle_max_temp_raw[raw_p] = t_val
+
+        raw_batt = tele.get("battery_v")
+        if (
+            isinstance(raw_batt, (int, float))
+            and not isinstance(raw_batt, bool)
+            and math.isfinite(float(raw_batt))
+        ):
+            b_val = float(raw_batt)
+            if 1.0 <= b_val <= 25.4:
+                prev_b = vehicle_min_batt_raw.get(raw_p)
+                if prev_b is None or b_val < prev_b:
+                    vehicle_min_batt_raw[raw_p] = b_val
+
         gps = tele.get("gps") if isinstance(tele.get("gps"), dict) else {}
         lat = gps.get("lat")
         lng = gps.get("lng")
@@ -3056,7 +3399,7 @@ async def _compute_convoy_summary_and_tracks(
     hist_participants = _serialize_participants(room_doc, use_history=True)
     planned_route = list(room_doc.get("planned_route") or [])
 
-    summary = {
+    summary: dict[str, Any] = {
         "total_participants": len(hist_participants),
         "total_telemetry_points": len(raw_docs),
         "planned_distance_km": float(
@@ -3072,6 +3415,35 @@ async def _compute_convoy_summary_and_tracks(
         "checklist_total_count": len(checklist),
         "alerts_count": int(alerts_count),
     }
+
+    vehicle_max_engine_temp_c: dict[str, int | float] = {
+        uid: (int(round(val)) if abs(val - round(val)) < 1e-6 else round(val, 1))
+        for uid, val in vehicle_max_temp_raw.items()
+    }
+    vehicle_min_battery_v: dict[str, float] = {
+        uid: round(val, 2)
+        for uid, val in vehicle_min_batt_raw.items()
+    }
+    if vehicle_max_engine_temp_c:
+        summary["vehicle_max_engine_temp_c"] = vehicle_max_engine_temp_c
+        summary["max_engine_temp_c"] = max(vehicle_max_engine_temp_c.values())
+    if vehicle_min_battery_v:
+        summary["vehicle_min_battery_v"] = vehicle_min_battery_v
+        summary["min_battery_v"] = min(vehicle_min_battery_v.values())
+    obd_uids = sorted(set(vehicle_max_engine_temp_c) | set(vehicle_min_battery_v))
+    if obd_uids:
+        vehicle_obd: dict[str, dict[str, int | float]] = {}
+        for uid in obd_uids:
+            obd_entry: dict[str, int | float] = {}
+            if uid in vehicle_max_engine_temp_c:
+                obd_entry["max_engine_temp_c"] = vehicle_max_engine_temp_c[uid]
+            if uid in vehicle_min_battery_v:
+                obd_entry["min_battery_v"] = vehicle_min_battery_v[uid]
+            if obd_entry:
+                vehicle_obd[uid] = obd_entry
+        if vehicle_obd:
+            summary["vehicle_obd"] = vehicle_obd
+
     return summary, sampled_tracks
 
 
@@ -3413,6 +3785,7 @@ async def list_convoy_history(
 @router.get("/convoy/rooms/{code_or_room_name}/summary", include_in_schema=False)
 async def get_convoy_room_summary(
     code_or_room_name: str,
+    request: Request,
     account: Account = Depends(current_account),
 ):
     """Retourne le dossier complet d'un convoi (dates, participants avec photos, tracé prévu, trace GPS réelle, checklist et alertes)."""
@@ -3437,6 +3810,23 @@ async def get_convoy_room_summary(
         include_tracks=True,
     )
     participants = _serialize_participants(room_doc, use_history=True)
+    v_max_temp = (
+        summary.get("vehicle_max_engine_temp_c")
+        if isinstance(summary.get("vehicle_max_engine_temp_c"), dict)
+        else {}
+    )
+    v_min_batt = (
+        summary.get("vehicle_min_battery_v")
+        if isinstance(summary.get("vehicle_min_battery_v"), dict)
+        else {}
+    )
+    for p in participants:
+        p_uid = p.get("uid")
+        if p_uid in v_max_temp:
+            p["max_engine_temp_c"] = v_max_temp[p_uid]
+        if p_uid in v_min_batt:
+            p["min_battery_v"] = v_min_batt[p_uid]
+
     planned_route = list(room_doc.get("planned_route") or [])
     checklist = _normalize_checklist(room_doc.get("checklist"), created_at_iso)
 
@@ -3471,7 +3861,7 @@ async def get_convoy_room_summary(
             or _compute_route_distance_km(planned_route)
         ),
         "checklist": checklist,
-        "pinpoints": list(room_doc.get("pinpoints") or []),
+        "pinpoints": await _hydrate_room_pinpoints(room_doc, request),
         "alerts": merged_alerts,
         "summary": summary,
         "recorded_tracks": recorded_tracks,

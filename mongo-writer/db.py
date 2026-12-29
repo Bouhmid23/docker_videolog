@@ -23,6 +23,7 @@ users_col = db.users
 token_revocations = db.token_revocations
 idempotency_keys = db.idempotency_keys
 account_deletion_requests = db.account_deletion_requests
+pinpoint_media = db.pinpoint_media
 
 
 async def ensure_indexes() -> None:
@@ -56,6 +57,11 @@ async def ensure_indexes() -> None:
             expireAfterSeconds=86400,
         )
         await account_deletion_requests.create_index([("created_at", -1)])
+        await pinpoint_media.create_index(
+            [("room_name", 1), ("pin_id", 1)],
+            unique=True,
+        )
+        await pinpoint_media.create_index("created_by_uid")
         try:
             existing_alert_indexes = await alerts.index_information()
             for idx_name, idx_meta in existing_alert_indexes.items():

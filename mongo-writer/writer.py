@@ -91,6 +91,14 @@ def parse_telemetry(msg_id: str, data: dict) -> dict:
         **extra_payload,
         "gps": gps_doc,
     }
+    if telemetry_doc.get("battery_v") is None and data.get("battery_v") not in (None, ""):
+        batt = number_or_none(data.get("battery_v"), float, None)
+        if batt is not None:
+            telemetry_doc["battery_v"] = batt
+    if telemetry_doc.get("temp_c") is None and data.get("temp_c") not in (None, ""):
+        tmp = number_or_none(data.get("temp_c"), float, None)
+        if tmp is not None:
+            telemetry_doc["temp_c"] = int(tmp) if float(tmp).is_integer() else tmp
     if str(data.get("sos", "")).lower() == "true" or payload.get("sos") is True:
         telemetry_doc["sos"] = True
 

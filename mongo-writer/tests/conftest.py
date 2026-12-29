@@ -10,6 +10,8 @@ import pytest_asyncio
 
 os.environ.setdefault("LIVEKIT_API_KEY", "test-key")
 os.environ.setdefault("LIVEKIT_API_SECRET", "test-secret-012345678901234567890123")
+os.environ.setdefault("MONGO_URL", "mongodb://mongo:27017/videolog")
+os.environ.setdefault("REDIS_URL", "redis://redis:6379")
 os.environ.setdefault("MINIO_ACCESS_KEY", "minioadmin")
 os.environ.setdefault("MINIO_SECRET_KEY", "minioadmin")
 os.environ.setdefault("MINIO_PUBLIC_URL", "https://minio.waykoo.test")
@@ -54,6 +56,7 @@ async def client(mock_claims):
         "token_revocations": mock_db.token_revocations,
         "idempotency_keys": mock_db.idempotency_keys,
         "account_deletion_requests": mock_db.account_deletion_requests,
+        "pinpoint_media": mock_db.pinpoint_media,
     }
     for attr, coll in mapping.items():
         setattr(db_mod, attr, coll)

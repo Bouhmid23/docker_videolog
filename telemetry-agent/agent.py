@@ -308,6 +308,7 @@ async def on_data_received(room_name: str, packet: rtc.DataPacket):
         "role": str(payload.get("role", "member")),
         "speed": stream_value(payload.get("speed", 0)),
         "battery_v": stream_value(payload.get("battery_v")),
+        "temp_c": stream_value(payload.get("temp_c")),
         "lat": stream_value(lat),
         "lng": stream_value(lng),
         "altitude": stream_value(altitude),
