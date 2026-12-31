@@ -26,6 +26,8 @@ account_deletion_requests = db.account_deletion_requests
 pinpoint_media = db.pinpoint_media
 clubs = db.clubs
 roadbooks = db.roadbooks
+user_subscriptions = db.user_subscriptions
+billing_webhook_events = db.billing_webhook_events
 
 
 async def ensure_indexes() -> None:
@@ -73,6 +75,9 @@ async def ensure_indexes() -> None:
         await roadbooks.create_index(
             [("is_public", 1), ("category", 1), ("created_at_ms", -1)]
         )
+        await user_subscriptions.create_index("store_transaction_id", sparse=True)
+        await user_subscriptions.create_index("expires_at_ms")
+        await billing_webhook_events.create_index([("uid", 1), ("received_at", -1)])
         try:
             existing_alert_indexes = await alerts.index_information()
             for idx_name, idx_meta in existing_alert_indexes.items():

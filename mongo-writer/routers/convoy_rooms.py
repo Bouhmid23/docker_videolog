@@ -15,6 +15,7 @@ from typing import Any
 import uuid
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from pymongo import UpdateOne
 
@@ -726,11 +727,17 @@ def _issue_livekit_jwt(
     vehicle_name: str | None,
     access_code: str,
     ttl_s: int = DEFAULT_CONVOY_DURATION_S,
+    can_publish_video: bool = True,
 ) -> str:
     from livekit import api as lkapi
 
     normalized_role = (role or "member").strip().lower() or "member"
     is_observer = normalized_role == "observer"
+    publish_sources = (
+        []
+        if is_observer
+        else (["microphone", "camera"] if can_publish_video else ["microphone"])
+    )
     metadata = json.dumps(
         {
             "role": normalized_role,
@@ -751,6 +758,7 @@ def _issue_livekit_jwt(
                 room=room_name,
                 can_publish=not is_observer,
                 can_publish_data=not is_observer,
+                can_publish_sources=publish_sources,
                 can_subscribe=True,
             )
         )
@@ -1452,8 +1460,9 @@ async def purge_pilot_account_data(
         if leave_res.get("finished"):
             closed_room_names.append(str(room_doc.get("room_name") or ""))
 
-    # 3. Suppression profil, garage, lots d'équipement & token FCM
+    # 3. Suppression profil, garage, lots d'équipement, abonnement & token FCM
     await db_mod.users_col.delete_one({"_id": uid})
+    await db_mod.user_subscriptions.delete_one({"_id": uid})
     _join_failures.pop(uid, None)
     await db_mod.idempotency_keys.delete_many({"uid_hash": uid_hash24})
 
@@ -1789,6 +1798,12 @@ async def create_convoy_room(
             )
         resolved_club_id = str(club_doc.get("id") or club_doc["_id"])
 
+    from routers.billing import can_publish_spotter_video, resolve_entitlement_for_uid
+
+    leader_entitlement = await resolve_entitlement_for_uid(account.uid)
+    max_vehicles = int(leader_entitlement.get("max_convoy_vehicles") or 4)
+    can_publish_video = await can_publish_spotter_video(account.uid, account.uid)
+
     access_code = await _generate_unique_access_code()
     short_ts = int(now.timestamp())
     room_name = f"waykoo-{access_code.lower()}-{short_ts}"
@@ -1828,6 +1843,7 @@ async def create_convoy_room(
         "checklist": checklist,
         "pinpoints": [],
         "club_id": resolved_club_id,
+        "max_vehicles": max_vehicles,
         "created_at": now,
         "updated_at": now,
     }
@@ -1852,6 +1868,7 @@ async def create_convoy_room(
         vehicle_name=vehicle_name,
         access_code=access_code,
         ttl_s=duration_s,
+        can_publish_video=can_publish_video,
     )
     qr_invite = issue_waykoo_room_qr_token(
         room_name=room_name,
@@ -1880,6 +1897,7 @@ async def create_convoy_room(
         "livekit_token": lk_token,
         "identity": account.uid,
         "club_id": resolved_club_id,
+        "max_vehicles": max_vehicles,
         "participants": _serialize_participants(room_doc),
     }
 
@@ -1989,6 +2007,39 @@ async def join_convoy_room_by_code(
     requested_role = str(body.get("role") or "").strip().lower()
     as_observer = bool(body.get("as_observer")) or requested_role == "observer"
     role = "leader" if is_leader else ("observer" if as_observer else "member")
+
+    # Guardrail FinOps : capacité maximale déterminée par le tier du Leader (4 Free / 15 Pro / 60 Club)
+    # Rejoindre en invité reste 100 % gratuit tant que le plafond du Leader n'est pas atteint.
+    from routers.billing import can_publish_spotter_video, resolve_entitlement_for_uid
+
+    leader_ent = await resolve_entitlement_for_uid(str(room_doc.get("owner_uid") or ""))
+    max_vehicles = max(
+        int(leader_ent.get("max_convoy_vehicles") or 4),
+        int(room_doc.get("max_vehicles") or 4),
+    )
+    if not already_member and not as_observer and not account.platform_admin:
+        vmap_existing = (
+            room_doc.get("vehicle_map")
+            if isinstance(room_doc.get("vehicle_map"), dict)
+            else {}
+        )
+        active_vehicle_uids = [
+            u
+            for u in (room_doc.get("participant_uids") or [])
+            if isinstance(u, str)
+            and u.strip()
+            and str((vmap_existing.get(u) or {}).get("role") or "member").strip().lower() != "observer"
+        ]
+        if len(active_vehicle_uids) >= max_vehicles:
+            return JSONResponse(
+                status_code=402,
+                content={
+                    "code": "CONVOY_CAPACITY_LIMIT",
+                    "max_vehicles": max_vehicles,
+                    "detail": f"Capacité maximale du convoi atteinte ({max_vehicles} véhicules).",
+                },
+            )
+
     now = datetime.now(UTC)
 
     vehicle_entry = {
@@ -2020,6 +2071,10 @@ async def join_convoy_room_by_code(
     ) or room_doc
 
     duration_s = int(updated_doc.get("duration_s") or DEFAULT_CONVOY_DURATION_S)
+    can_publish_video = await can_publish_spotter_video(
+        account.uid,
+        updated_doc.get("owner_uid"),
+    )
     lk_token = _issue_livekit_jwt(
         room_name=updated_doc["room_name"],
         identity=account.uid,
@@ -2028,6 +2083,7 @@ async def join_convoy_room_by_code(
         vehicle_name=vehicle_name,
         access_code=code,
         ttl_s=duration_s,
+        can_publish_video=can_publish_video,
     )
     is_locked = bool(updated_doc.get("locked"))
     qr_invite = (
@@ -2062,7 +2118,100 @@ async def join_convoy_room_by_code(
         "livekit_url": LK_PUB_URL,
         "livekit_token": lk_token,
         "identity": account.uid,
+        "max_vehicles": max_vehicles,
         "participants": _serialize_participants(updated_doc),
+    }
+
+
+@router.post("/v1/convoy/rooms/{code_or_room_name}/join")
+@router.post("/convoy/rooms/{code_or_room_name}/join", include_in_schema=False)
+async def join_convoy_room_by_path_code(
+    code_or_room_name: str,
+    request: Request,
+    body: dict[str, Any] = Body(default_factory=dict),
+    account: Account = Depends(current_account),
+):
+    """Alias REST `POST /v1/convoy/rooms/{code}/join` redirigeant vers la logique unifiée d'adhésion."""
+    merged_body = dict(body or {})
+    if not merged_body.get("access_code") and not merged_body.get("code") and not merged_body.get("qr_token"):
+        merged_body["access_code"] = code_or_room_name
+    return await join_convoy_room_by_code(
+        request=request,
+        body=merged_body,
+        account=account,
+    )
+
+
+@router.post("/v1/convoy/rooms/{code_or_room_name}/livekit-token")
+@router.post("/convoy/rooms/{code_or_room_name}/livekit-token", include_in_schema=False)
+async def issue_convoy_room_livekit_token(
+    code_or_room_name: str,
+    body: dict[str, Any] = Body(default_factory=dict),
+    account: Account = Depends(current_account),
+):
+    """Émet un JWT LiveKit avec guardrail FinOps vidéo (`microphone` toujours autorisé ; `camera` réservé Pro/Club/DEV_UNLOCK)."""
+    room_doc = await _find_convoy_room(code_or_room_name)
+    if not can_join_room(account, room_doc):
+        raise HTTPException(
+            status_code=403,
+            detail="Vous devez d'abord rejoindre ce salon avec son code d'accès.",
+        )
+    joinable, reason = is_room_joinable(room_doc)
+    if not joinable:
+        await _reconcile_convoy_lifecycle(room_doc)
+        raise HTTPException(status_code=410, detail=reason or "Ce salon est expiré.")
+
+    room_name = room_doc["room_name"]
+    access_code = _extract_access_code(room_doc)
+    uid = account.uid
+    is_leader = uid == room_doc.get("owner_uid")
+    v_map = room_doc.get("vehicle_map") if isinstance(room_doc.get("vehicle_map"), dict) else {}
+    v_entry = v_map.get(uid) if isinstance(v_map.get(uid), dict) else {}
+    requested_role = str((body or {}).get("role") or "").strip().lower()
+    entry_role = str(v_entry.get("role") or "").strip().lower()
+    if is_leader:
+        lk_role = "leader"
+    elif entry_role == "observer" or requested_role == "observer":
+        lk_role = "observer"
+    else:
+        lk_role = "member"
+    is_observer = lk_role == "observer"
+
+    from routers.billing import can_publish_spotter_video
+
+    can_publish_video = (not is_observer) and await can_publish_spotter_video(
+        uid,
+        room_doc.get("owner_uid"),
+    )
+    sources = (
+        []
+        if is_observer
+        else (["microphone", "camera"] if can_publish_video else ["microphone"])
+    )
+    identity = f"{uid}:web" if (body or {}).get("client") == "web" else uid
+    vehicle_name = clean_vehicle_name(v_entry.get("vehicle_name") or account.vehicle_name)
+    duration_s = int(room_doc.get("duration_s") or DEFAULT_CONVOY_DURATION_S)
+
+    lk_token = _issue_livekit_jwt(
+        room_name=room_name,
+        identity=identity,
+        display_name=account.display_name,
+        role=lk_role,
+        vehicle_name=vehicle_name,
+        access_code=access_code,
+        ttl_s=duration_s,
+        can_publish_video=can_publish_video,
+    )
+    return {
+        "token": lk_token,
+        "livekit_token": lk_token,
+        "room": room_name,
+        "room_name": room_name,
+        "identity": identity,
+        "url": LK_PUB_URL,
+        "livekit_url": LK_PUB_URL,
+        "can_publish_video": can_publish_video,
+        "can_publish_sources": sources,
     }
 
 

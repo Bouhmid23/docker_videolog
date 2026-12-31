@@ -59,6 +59,8 @@ async def client(mock_claims):
         "pinpoint_media": mock_db.pinpoint_media,
         "clubs": mock_db.clubs,
         "roadbooks": mock_db.roadbooks,
+        "user_subscriptions": mock_db.user_subscriptions,
+        "billing_webhook_events": mock_db.billing_webhook_events,
     }
     for attr, coll in mapping.items():
         setattr(db_mod, attr, coll)

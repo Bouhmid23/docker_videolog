@@ -58,6 +58,18 @@ async def generate_token(body: dict, account: Account = Depends(current_account)
     is_observer = lk_role == "observer"
     vehicle_name = v_entry.get("vehicle_name") or account.vehicle_name
 
+    from routers.billing import can_publish_spotter_video
+
+    allow_video = (not is_observer) and await can_publish_spotter_video(
+        uid,
+        room_doc.get("owner_uid"),
+    )
+    publish_sources = (
+        []
+        if is_observer
+        else (["microphone", "camera"] if allow_video else ["microphone"])
+    )
+
     identity = f"{uid}:web" if body.get("client") == "web" else uid
     try:
         token = (
@@ -81,6 +93,7 @@ async def generate_token(body: dict, account: Account = Depends(current_account)
                     room=room,
                     can_publish=not is_observer,
                     can_publish_data=not is_observer,
+                    can_publish_sources=publish_sources,
                     can_subscribe=True,
                 )
             )
