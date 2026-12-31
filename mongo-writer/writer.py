@@ -20,6 +20,7 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 
 MONGO_URL = os.environ["MONGO_URL"]
+MONGO_DB_NAME = os.environ.get("MONGO_DB_NAME", "videolog")
 REDIS_URL = os.environ["REDIS_URL"]
 BATCH_SIZE = int(os.environ.get("BATCH_SIZE", "50"))
 FLUSH_INTERVAL = float(os.environ.get("FLUSH_INTERVAL", "0.5"))
@@ -174,9 +175,10 @@ async def reclaim_pending(r: aioredis.Redis, col):
 async def writer():
     r = aioredis.from_url(REDIS_URL, decode_responses=True)
     mongo = AsyncIOMotorClient(MONGO_URL)
-    col = mongo.videolog.telemetry
-    alerts = mongo.videolog.alerts
-    sessions = mongo.videolog.sessions
+    db = mongo[MONGO_DB_NAME]
+    col = db.telemetry
+    alerts = db.alerts
+    sessions = db.sessions
 
     await r.ping()
     log.info("Redis OK")
@@ -201,9 +203,9 @@ async def writer():
         pass
 
     try:
-        ttl_seconds = int(os.environ.get("TELEMETRY_TTL_SECONDS", "0") or "0")
+        ttl_seconds = int(os.environ.get("TELEMETRY_TTL_SECONDS", "7776000") or "7776000")
     except (TypeError, ValueError):
-        ttl_seconds = 0
+        ttl_seconds = 7776000
     if ttl_seconds > 0:
         try:
             await col.create_index("inserted_at", expireAfterSeconds=ttl_seconds)

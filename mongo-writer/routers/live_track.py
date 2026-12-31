@@ -1,7 +1,7 @@
 """Routes publiques Live Track Waykoo : API JSON sans données privées + page Web temps réel (/live/{token})."""
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import logging
 import os
 from pathlib import Path
@@ -40,6 +40,25 @@ def _public_live_rate_limit() -> int:
         return int(os.environ.get("RATE_LIMIT_PUBLIC_LIVE_PER_MIN", "60"))
     except (TypeError, ValueError):
         return 60
+
+
+def _live_track_post_end_ttl_hours() -> float:
+    try:
+        return max(0.0, float(os.environ.get("LIVE_TRACK_POST_END_TTL_HOURS", "24")))
+    except (TypeError, ValueError):
+        return 24.0
+
+
+def _parse_utc_dt(raw: Any) -> datetime | None:
+    if isinstance(raw, datetime):
+        return raw if raw.tzinfo else raw.replace(tzinfo=UTC)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+            return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+        except ValueError:
+            return None
+    return None
 
 
 def _to_unix_seconds(raw: Any) -> int | None:
@@ -103,6 +122,20 @@ async def get_public_live_convoy(token: str, request: Request):
     created_at_iso = _ensure_created_at_iso(room_doc)
     ended_at_iso = _to_iso_utc(room_doc.get("ended_at"))
     cohesion_profile = _normalize_cohesion_profile(room_doc.get("cohesion_profile"))
+
+    # Expiration automatique du lien public Live Track (24 h après clôture par défaut)
+    expires_at_iso: str | None = None
+    if finished:
+        ttl_hours = _live_track_post_end_ttl_hours()
+        ended_dt = _parse_utc_dt(room_doc.get("ended_at")) or _parse_utc_dt(room_doc.get("updated_at"))
+        if ttl_hours > 0 and ended_dt is not None:
+            exp_dt = ended_dt + timedelta(hours=ttl_hours)
+            expires_at_iso = exp_dt.isoformat().replace("+00:00", "Z")
+            if datetime.now(UTC) > exp_dt:
+                raise HTTPException(
+                    status_code=410,
+                    detail="Ce lien de suivi public a expiré (convoi clôturé depuis plus de 24 h).",
+                )
 
     # Tracé planifié nettoyé (sans méta privées)
     raw_route = room_doc.get("planned_route") if isinstance(room_doc.get("planned_route"), list) else []
@@ -259,11 +292,23 @@ async def get_public_live_convoy(token: str, request: Request):
                 sos_message = f"SOS — {human_name}"
                 sos_source = "manual"
 
-        lat = tele.get("lat")
-        lng = tele.get("lng")
-        if (lat is None or lng is None) and has_active_alert and active_alert:
-            lat = _opt_float(active_alert.get("lat"), 6)
-            lng = _opt_float(active_alert.get("lng"), 6)
+        # Vie privée : une fois le convoi clôturé, masquer les positions GPS exactes
+        # individuelles pour ne pas révéler le domicile ou lieu de stationnement final.
+        if finished:
+            lat = None
+            lng = None
+            speed_kmh = None
+            bearing_deg = None
+            altitude_m = None
+        else:
+            lat = tele.get("lat")
+            lng = tele.get("lng")
+            if (lat is None or lng is None) and has_active_alert and active_alert:
+                lat = _opt_float(active_alert.get("lat"), 6)
+                lng = _opt_float(active_alert.get("lng"), 6)
+            speed_kmh = tele.get("speed_kmh")
+            bearing_deg = tele.get("bearing_deg")
+            altitude_m = tele.get("altitude_m")
 
         vehicles.append(
             {
@@ -274,9 +319,9 @@ async def get_public_live_convoy(token: str, request: Request):
                 "connected": connected,
                 "lat": lat,
                 "lng": lng,
-                "speed_kmh": tele.get("speed_kmh"),
-                "bearing_deg": tele.get("bearing_deg"),
-                "altitude_m": tele.get("altitude_m"),
+                "speed_kmh": speed_kmh,
+                "bearing_deg": bearing_deg,
+                "altitude_m": altitude_m,
                 "is_sos": is_sos,
                 "sos_message": sos_message,
                 "sos_source": sos_source,
@@ -287,6 +332,8 @@ async def get_public_live_convoy(token: str, request: Request):
     return {
         "title": str(room_doc.get("title") or "Convoi Waykoo"),
         "finished": finished,
+        "positions_redacted": finished,
+        "expires_at": expires_at_iso,
         "cohesion_profile": cohesion_profile,
         "created_at": created_at_iso,
         "ended_at": ended_at_iso,

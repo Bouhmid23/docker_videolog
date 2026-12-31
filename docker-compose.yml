@@ -98,7 +98,7 @@ services:
         development: false
         room:
           auto_create: true
-          max_participants: 25
+          max_participants: ${LIVEKIT_MAX_PARTICIPANTS:-70}
           empty_timeout: 30
         webhook:
           urls:
@@ -358,11 +358,12 @@ services:
       dockerfile: Dockerfile
     container_name: ${CONTAINER_PREFIX:-vl}-mongo-writer
     environment:
-      MONGO_URL: mongodb://${MONGO_APP_USER:?}:${MONGO_APP_PASSWORD:?}@mongo:27017/videolog?authSource=videolog
+      MONGO_URL: mongodb://${MONGO_APP_USER:?}:${MONGO_APP_PASSWORD:?}@mongo:27017/${MONGO_INITDB_DATABASE:-videolog}?authSource=${MONGO_INITDB_DATABASE:-videolog}
+      MONGO_DB_NAME: ${MONGO_INITDB_DATABASE:-videolog}
       REDIS_URL: redis://redis:6379
       BATCH_SIZE: "50"
       FLUSH_INTERVAL: ${TELEMETRY_INTERVAL:-0.5}
-      TELEMETRY_TTL_SECONDS: ${TELEMETRY_TTL_SECONDS:-0}
+      TELEMETRY_TTL_SECONDS: ${TELEMETRY_TTL_SECONDS:-7776000}
     depends_on:
       mongo:
         condition: service_healthy
@@ -395,7 +396,8 @@ services:
     ports:
       - "${BIND_HOST:-0.0.0.0}:${API_PORT:-8001}:8000"
     environment:
-      MONGO_URL: mongodb://${MONGO_APP_USER:?}:${MONGO_APP_PASSWORD:?}@mongo:27017/videolog?authSource=videolog
+      MONGO_URL: mongodb://${MONGO_APP_USER:?}:${MONGO_APP_PASSWORD:?}@mongo:27017/${MONGO_INITDB_DATABASE:-videolog}?authSource=${MONGO_INITDB_DATABASE:-videolog}
+      MONGO_DB_NAME: ${MONGO_INITDB_DATABASE:-videolog}
       REDIS_URL: redis://redis:6379
       LIVEKIT_URL: http://livekit:7880
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?}
@@ -403,6 +405,9 @@ services:
       LIVEKIT_PUBLIC_URL: ${LIVEKIT_PUBLIC_URL:?}
       WAYKOO_JWT_SECRET: ${WAYKOO_JWT_SECRET:-}
       WAYKOO_ALLOW_LEGACY_LK_JWT_FALLBACK: ${WAYKOO_ALLOW_LEGACY_LK_JWT_FALLBACK:-true}
+      WAYKOO_STRICT_SECRETS: ${WAYKOO_STRICT_SECRETS:-false}
+      GOOGLE_OAUTH_CLIENT_IDS: ${GOOGLE_OAUTH_CLIENT_IDS:-}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1,172.16.0.0/12,10.0.0.0/8}
       CONVOY_EXPIRE_GRACE_HOURS: ${CONVOY_EXPIRE_GRACE_HOURS:-2}
       CONVOY_SWEEP_INTERVAL_SECONDS: ${CONVOY_SWEEP_INTERVAL_SECONDS:-600}
       # [DÉSACTIVÉ] Enregistrement vidéo Egress/MinIO mis de côté
@@ -424,7 +429,9 @@ services:
       ENABLE_API_DOCS: ${ENABLE_API_DOCS:-true}
       API_WORKERS: ${API_WORKERS:-2}
       LOG_FORMAT: ${LOG_FORMAT:-text}
-      TELEMETRY_TTL_SECONDS: ${TELEMETRY_TTL_SECONDS:-0}
+      TELEMETRY_TTL_SECONDS: ${TELEMETRY_TTL_SECONDS:-7776000}
+      LIVE_TRACK_POST_END_TTL_HOURS: ${LIVE_TRACK_POST_END_TTL_HOURS:-24}
+      DELETE_REQUEST_WEBHOOK_URL: ${DELETE_REQUEST_WEBHOOK_URL:-}
       RATE_LIMIT_AUTH_PER_MIN: ${RATE_LIMIT_AUTH_PER_MIN:-20}
       RATE_LIMIT_JOIN_PER_MIN: ${RATE_LIMIT_JOIN_PER_MIN:-15}
       RATE_LIMIT_ROOMS_PER_MIN: ${RATE_LIMIT_ROOMS_PER_MIN:-10}

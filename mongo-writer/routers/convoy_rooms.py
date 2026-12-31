@@ -513,7 +513,11 @@ async def _reconcile_convoy_lifecycle(
     }
 
     if not isinstance(room_doc.get("summary"), dict):
-        summary, _ = await _compute_convoy_summary_and_tracks(room_doc, include_tracks=False)
+        summary, archived_tracks = await _compute_convoy_summary_and_tracks(
+            room_doc,
+            include_tracks=True,
+            simplify_for_archive=True,
+        )
         db_alerts = (
             await db_mod.alerts.find({"room_name": room_name}, {"_id": 0})
             .sort("ts", -1)
@@ -529,6 +533,8 @@ async def _reconcile_convoy_lifecycle(
         summary["alerts_count"] = max(int(summary.get("alerts_count") or 0), len(merged_alerts))
         set_fields["summary"] = summary
         set_fields["alerts_history"] = merged_alerts
+        if archived_tracks:
+            set_fields["archived_tracks"] = archived_tracks
 
     await db_mod.rooms.update_one({"room_name": room_name}, {"$set": set_fields})
     from routers.clubs_roadbooks import clear_club_active_convoy_if_matching
@@ -1306,6 +1312,13 @@ async def _anonymize_user_history(uid: str, anon_uid: str, display_name: str) ->
             if ph_changed:
                 set_updates["pings_history"] = new_ph
 
+        raw_archived_tracks = room_doc.get("archived_tracks")
+        if isinstance(raw_archived_tracks, dict) and uid in raw_archived_tracks:
+            cleaned_tracks = {
+                k: v for k, v in raw_archived_tracks.items() if k != uid
+            }
+            set_updates["archived_tracks"] = cleaned_tracks
+
         if set_updates:
             set_updates["updated_at"] = now
             await db_mod.rooms.update_one(
@@ -1637,6 +1650,7 @@ async def authenticate_convoy_google(
 async def authenticate_convoy_guest(
     request: Request,
     body: dict[str, Any] = Body(default_factory=dict),
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
 ):
     """Authentification rapide mobile par simple nom d'utilisateur (+ nom de véhicule optionnel)."""
     await enforce_rate_limit(
@@ -1654,9 +1668,46 @@ async def authenticate_convoy_guest(
     username = raw_username.strip()[:40]
 
     requested_uid = body.get("uid")
+    existing_doc: dict[str, Any] = {}
     if isinstance(requested_uid, str) and re.fullmatch(r"guest_[a-z0-9]{8,24}", requested_uid):
-        uid = requested_uid
-        existing_doc = await db_mod.users_col.find_one({"_id": uid}) or {}
+        found_doc = await db_mod.users_col.find_one({"_id": requested_uid})
+        if found_doc is None:
+            uid = requested_uid
+        else:
+            # Empêche l'usurpation d'un compte invité existant : la reprise d'un `guest_*`
+            # déjà enregistré exige un jeton Bearer `wk1.*` valide et non révoqué pour ce même uid.
+            caller_owns_uid = False
+            if credentials and credentials.scheme.lower() == "bearer" and credentials.credentials:
+                try:
+                    caller_claims = verify_waykoo_guest_token(credentials.credentials)
+                    if caller_claims and caller_claims.get("uid") == requested_uid:
+                        uid_key = hashlib.sha256(requested_uid.encode("utf-8")).hexdigest()
+                        rev_doc = await db_mod.token_revocations.find_one({"_id": uid_key})
+                        token_digest = hashlib.sha256(
+                            credentials.credentials.strip().encode("utf-8")
+                        ).hexdigest()
+                        revoked = bool(
+                            rev_doc
+                            and (
+                                token_digest in (rev_doc.get("revoked_tokens") or [])
+                                or int(caller_claims.get("tv") or 0)
+                                <= int(rev_doc.get("min_token_version") or 0)
+                            )
+                        )
+                        if not revoked:
+                            caller_owns_uid = True
+                except HTTPException:
+                    caller_owns_uid = False
+
+            if caller_owns_uid:
+                uid = requested_uid
+                existing_doc = found_doc
+            else:
+                log.warning(
+                    "Tentative de reprise sans preuve d'un uid invité existant — création d'un nouvel uid."
+                )
+                uid = f"guest_{uuid.uuid4().hex[:12]}"
+                existing_doc = {}
     else:
         uid = f"guest_{uuid.uuid4().hex[:12]}"
         existing_doc = {}
@@ -3502,13 +3553,86 @@ def _merge_convoy_alerts(
     return merged[:limit]
 
 
+def _point_to_segment_distance_deg(
+    pt: dict[str, Any],
+    start: dict[str, Any],
+    end: dict[str, Any],
+) -> float:
+    px, py = float(pt["lng"]), float(pt["lat"])
+    x1, y1 = float(start["lng"]), float(start["lat"])
+    x2, y2 = float(end["lng"]), float(end["lat"])
+    dx, dy = x2 - x1, y2 - y1
+    if dx == 0.0 and dy == 0.0:
+        return math.hypot(px - x1, py - y1)
+    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy)))
+    proj_x = x1 + t * dx
+    proj_y = y1 + t * dy
+    return math.hypot(px - proj_x, py - proj_y)
+
+
+def _simplify_track_douglas_peucker(
+    pts: list[dict[str, Any]],
+    *,
+    epsilon_deg: float = 0.00015,
+    max_points: int = 250,
+) -> list[dict[str, Any]]:
+    """Simplifie une trace GPS par Douglas-Peucker (itératif) et supprime les timestamps fins pour l'archivage > 90 j."""
+    if not pts:
+        return []
+    n = len(pts)
+    if n <= 2:
+        selected = pts
+    else:
+        keep = [False] * n
+        keep[0] = True
+        keep[n - 1] = True
+        stack: list[tuple[int, int]] = [(0, n - 1)]
+        while stack:
+            start_i, end_i = stack.pop()
+            if end_i - start_i <= 1:
+                continue
+            max_dist = -1.0
+            max_idx = -1
+            for idx in range(start_i + 1, end_i):
+                dist = _point_to_segment_distance_deg(pts[idx], pts[start_i], pts[end_i])
+                if dist > max_dist:
+                    max_dist = dist
+                    max_idx = idx
+            if max_dist > epsilon_deg and max_idx != -1:
+                keep[max_idx] = True
+                stack.append((start_i, max_idx))
+                stack.append((max_idx, end_i))
+        selected = [pts[i] for i in range(n) if keep[i]]
+
+    if len(selected) > max_points:
+        step = max(1, len(selected) // max_points)
+        decimated = selected[::step]
+        if decimated[-1] is not selected[-1]:
+            decimated.append(selected[-1])
+        selected = decimated[:max_points]
+
+    return [
+        {
+            "lat": round(float(p["lat"]), 5),
+            "lng": round(float(p["lng"]), 5),
+            "altitude": round(float(p.get("altitude") or 0.0), 1),
+        }
+        for p in selected
+    ]
+
+
 async def _compute_convoy_summary_and_tracks(
     room_doc: dict[str, Any],
     *,
     include_tracks: bool = False,
     max_points_per_vehicle: int = 300,
+    simplify_for_archive: bool = False,
 ) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]]]:
-    """Calcule les statistiques globales d'un convoi et (optionnellement) les traces GPS réelles par véhicule."""
+    """Calcule les statistiques globales d'un convoi et (optionnellement) les traces GPS réelles par véhicule.
+
+    Lorsque les points bruts de `db.telemetry` ont expiré (TTL 90 jours), préserve automatiquement
+    les statistiques figées (`room_doc["summary"]`) et les traces simplifiées (`room_doc["archived_tracks"]`).
+    """
     room_name = room_doc["room_name"]
     cursor = (
         db_mod.col.find(
@@ -3519,6 +3643,28 @@ async def _compute_convoy_summary_and_tracks(
         .limit(10_000)
     )
     raw_docs = await cursor.to_list(length=10_000)
+
+    # Repli transparent après expiration TTL 90 j des points GPS bruts
+    saved_summary = room_doc.get("summary") if isinstance(room_doc.get("summary"), dict) else None
+    saved_archived_tracks = (
+        room_doc.get("archived_tracks")
+        if isinstance(room_doc.get("archived_tracks"), dict)
+        else {}
+    )
+    if not raw_docs and (saved_summary or saved_archived_tracks):
+        checklist = [it for it in (room_doc.get("checklist") or []) if isinstance(it, dict)]
+        checklist_done = sum(1 for it in checklist if _is_checklist_item_ready(it))
+        alerts_count = await db_mod.alerts.count_documents({"room_name": room_name})
+        preserved = dict(saved_summary or {})
+        preserved["checklist_completed_count"] = checklist_done
+        preserved["checklist_total_count"] = len(checklist)
+        preserved["alerts_count"] = max(int(preserved.get("alerts_count") or 0), int(alerts_count))
+        tracks_out = (
+            {str(k): list(v) for k, v in saved_archived_tracks.items() if isinstance(v, list)}
+            if include_tracks
+            else {}
+        )
+        return preserved, tracks_out
 
     by_vehicle: dict[str, list[dict[str, Any]]] = {}
     vehicle_max_temp_raw: dict[str, float] = {}
@@ -3600,7 +3746,12 @@ async def _compute_convoy_summary_and_tracks(
                 dist += d
         vehicle_distances[uid] = round(dist, 2)
         if include_tracks:
-            if len(pts) <= max_points_per_vehicle:
+            if simplify_for_archive:
+                sampled_tracks[uid] = _simplify_track_douglas_peucker(
+                    pts,
+                    max_points=min(250, max_points_per_vehicle),
+                )
+            elif len(pts) <= max_points_per_vehicle:
                 sampled_tracks[uid] = pts
             else:
                 step = max(1, len(pts) // max_points_per_vehicle)
@@ -3716,7 +3867,11 @@ async def _leave_convoy_room_internal(
 
     # Si plus aucun véhicule ne reste dans le convoi, on clôture proprement le salon vide tout en préservant l'historique
     if not remaining_uids:
-        summary, _ = await _compute_convoy_summary_and_tracks(room_doc, include_tracks=False)
+        summary, archived_tracks = await _compute_convoy_summary_and_tracks(
+            room_doc,
+            include_tracks=True,
+            simplify_for_archive=True,
+        )
         db_alerts = (
             await db_mod.alerts.find({"room_name": room_name}, {"_id": 0})
             .sort("ts", -1)
@@ -3724,29 +3879,30 @@ async def _leave_convoy_room_internal(
             .to_list(length=200)
         )
         merged_alerts = _merge_convoy_alerts(
-        db_alerts,
-        room_doc.get("alerts_history"),
-        limit=200,
-        keep_internal_uid=True,
-    )
+            db_alerts,
+            room_doc.get("alerts_history"),
+            limit=200,
+            keep_internal_uid=True,
+        )
         summary["alerts_count"] = max(int(summary.get("alerts_count") or 0), len(merged_alerts))
+        close_fields: dict[str, Any] = {
+            "participant_uids": [],
+            "recording_operator_uids": [],
+            "vehicle_map": {},
+            "participants": [],
+            "count": 0,
+            "recording": False,
+            "finished": True,
+            "ended_at": now,
+            "summary": summary,
+            "alerts_history": merged_alerts,
+            "updated_at": now,
+        }
+        if archived_tracks:
+            close_fields["archived_tracks"] = archived_tracks
         await db_mod.rooms.update_one(
             {"room_name": room_name},
-            {
-                "$set": {
-                    "participant_uids": [],
-                    "recording_operator_uids": [],
-                    "vehicle_map": {},
-                    "participants": [],
-                    "count": 0,
-                    "recording": False,
-                    "finished": True,
-                    "ended_at": now,
-                    "summary": summary,
-                    "alerts_history": merged_alerts,
-                    "updated_at": now,
-                }
-            },
+            {"$set": close_fields},
         )
         await _close_livekit_room(room_name, redis_client)
         from routers.clubs_roadbooks import clear_club_active_convoy_if_matching
@@ -3836,7 +3992,11 @@ async def end_convoy_room(
 
     room_name = room_doc["room_name"]
     now = datetime.now(UTC)
-    summary, _ = await _compute_convoy_summary_and_tracks(room_doc, include_tracks=False)
+    summary, archived_tracks = await _compute_convoy_summary_and_tracks(
+        room_doc,
+        include_tracks=True,
+        simplify_for_archive=True,
+    )
     db_alerts = (
         await db_mod.alerts.find({"room_name": room_name}, {"_id": 0})
         .sort("ts", -1)
@@ -3850,21 +4010,22 @@ async def end_convoy_room(
         keep_internal_uid=True,
     )
     summary["alerts_count"] = max(int(summary.get("alerts_count") or 0), len(merged_alerts))
+    end_set_fields: dict[str, Any] = {
+        "finished": True,
+        "ended_at": now,
+        "ended_by_uid": account.uid,
+        "summary": summary,
+        "alerts_history": merged_alerts,
+        "count": 0,
+        "participants": [],
+        "recording": False,
+        "updated_at": now,
+    }
+    if archived_tracks:
+        end_set_fields["archived_tracks"] = archived_tracks
     await db_mod.rooms.update_one(
         {"room_name": room_name},
-        {
-            "$set": {
-                "finished": True,
-                "ended_at": now,
-                "ended_by_uid": account.uid,
-                "summary": summary,
-                "alerts_history": merged_alerts,
-                "count": 0,
-                "participants": [],
-                "recording": False,
-                "updated_at": now,
-            }
-        },
+        {"$set": end_set_fields},
     )
     await _close_livekit_room(room_name, getattr(request.app.state, "redis", None))
     from routers.clubs_roadbooks import clear_club_active_convoy_if_matching

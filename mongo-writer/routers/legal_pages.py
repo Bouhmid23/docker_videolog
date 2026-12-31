@@ -868,6 +868,27 @@ async def submit_delete_account_request(request: Request):
     )
     log.info("Web account deletion request recorded ref=%s id_hash=%s", ref_code, id_hash)
 
+    webhook_url = (os.environ.get("DELETE_REQUEST_WEBHOOK_URL") or "").strip()
+    if webhook_url:
+        http_client = getattr(request.app.state, "http_client", None)
+        alert_payload = {
+            "event": "account_deletion_request",
+            "reference": ref_code,
+            "identifier_hash": id_hash,
+            "auth_type": auth_type,
+            "lang": lang,
+            "created_at": now.isoformat(),
+            "text": (
+                f"[Waykoo RGPD] Nouvelle demande de suppression web ref={ref_code} "
+                f"(auth={auth_type}, SLA 7j ouvrés)"
+            ),
+        }
+        try:
+            if http_client is not None:
+                await http_client.post(webhook_url, json=alert_payload, timeout=4.0)
+        except Exception as exc:
+            log.warning("Delete-request admin webhook notification failed: %s", exc)
+
     if wants_json:
         return JSONResponse(
             status_code=201,

@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 import json
 import logging
 import os
+import secrets
 import time
 
 from fastapi import FastAPI, Request
@@ -20,6 +21,7 @@ from fastapi.responses import JSONResponse
 import httpx
 import redis.asyncio as aioredis
 
+from auth_firebase import validate_jwt_secret_configuration
 import db as db_mod
 from core_config import LK_KEY, LK_SECRET, LK_URL, REDIS_URL
 from db import ensure_indexes
@@ -74,12 +76,40 @@ ENABLE_API_DOCS = os.environ.get("ENABLE_API_DOCS", "true").strip().lower() not 
 }
 
 
-async def _convoy_expiration_sweeper(interval_s: float) -> None:
-    """Clôture périodiquement les convois expirés en arrière-plan."""
+async def run_sweeper_once_with_lock(
+    redis_client,
+    *,
+    lock_ttl_s: int = 55,
+    lock_key: str = "waykoo:lock:convoy_sweeper",
+) -> bool:
+    """Exécute un cycle de clôture des convois expirés sous verrou distribué Redis (multi-workers Uvicorn)."""
+    if redis_client is not None:
+        token = f"{os.getpid()}:{secrets.token_hex(6)}"
+        try:
+            acquired = await redis_client.set(
+                lock_key,
+                token,
+                nx=True,
+                ex=max(15, int(lock_ttl_s)),
+            )
+            if not acquired:
+                return False
+        except Exception:
+            logging.getLogger(__name__).debug(
+                "Redis lock unavailable for convoy sweeper; proceeding locally",
+                exc_info=True,
+            )
+    await convoy_rooms.sweep_expired_convoys()
+    return True
+
+
+async def _convoy_expiration_sweeper(interval_s: float, redis_client=None) -> None:
+    """Clôture périodiquement les convois expirés en arrière-plan (verrouillé via Redis)."""
     await asyncio.sleep(min(30.0, interval_s))
+    lock_ttl = max(30, min(300, int(interval_s * 0.8)))
     while True:
         try:
-            await convoy_rooms.sweep_expired_convoys()
+            await run_sweeper_once_with_lock(redis_client, lock_ttl_s=lock_ttl)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -89,6 +119,7 @@ async def _convoy_expiration_sweeper(interval_s: float) -> None:
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
+    validate_jwt_secret_configuration()
     redis_client = aioredis.from_url(REDIS_URL, decode_responses=True)
     http_client = httpx.AsyncClient(timeout=8.0)
     application.state.redis = redis_client
@@ -99,7 +130,9 @@ async def lifespan(application: FastAPI):
         sweep_interval = max(60.0, float(os.environ.get("CONVOY_SWEEP_INTERVAL_SECONDS", "600")))
     except (TypeError, ValueError):
         sweep_interval = 600.0
-    sweeper_task = asyncio.create_task(_convoy_expiration_sweeper(sweep_interval))
+    sweeper_task = asyncio.create_task(
+        _convoy_expiration_sweeper(sweep_interval, redis_client=redis_client)
+    )
     try:
         yield
     finally:

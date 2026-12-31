@@ -1750,6 +1750,10 @@
             showFatalError('Lien introuvable ou expiré', 'Ce lien de suivi public n’est plus valide.');
             return;
           }
+          if (res.status === 410) {
+            showFatalError('Lien de suivi expiré', 'Ce lien de suivi public a expiré après la clôture du convoi.');
+            return;
+          }
           if (!res.ok) {
             document.getElementById('syncLabel').textContent = `Hors-ligne (${res.status})`;
             return;

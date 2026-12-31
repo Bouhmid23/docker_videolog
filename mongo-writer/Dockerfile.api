@@ -10,4 +10,4 @@ COPY data/ ./data/
 COPY web/ ./web/
 COPY routers/ ./routers/
 
-CMD ["sh", "-c", "python -u -m uvicorn api:app --host 0.0.0.0 --port 8000 --workers ${API_WORKERS:-2} --proxy-headers --forwarded-allow-ips='*'"]
+CMD ["sh", "-c", "python -u -m uvicorn api:app --host 0.0.0.0 --port 8000 --workers ${API_WORKERS:-2} --proxy-headers --forwarded-allow-ips=\"${FORWARDED_ALLOW_IPS:-127.0.0.1,172.16.0.0/12,10.0.0.0/8}\""]

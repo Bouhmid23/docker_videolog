@@ -47,11 +47,18 @@ async def ensure_indexes() -> None:
             [("room_name", 1), ("participant", 1), ("capture_ts", -1)]
         )
         try:
-            ttl_s = int(os.environ.get("TELEMETRY_TTL_SECONDS", "0") or "0")
+            ttl_s = int(os.environ.get("TELEMETRY_TTL_SECONDS", "7776000") or "7776000")
         except (TypeError, ValueError):
-            ttl_s = 0
+            ttl_s = 7776000
         if ttl_s > 0:
-            await col.create_index([("inserted_at", 1)], expireAfterSeconds=ttl_s)
+            try:
+                await col.create_index([("inserted_at", 1)], expireAfterSeconds=ttl_s)
+            except Exception:
+                try:
+                    await col.drop_index("inserted_at_1")
+                    await col.create_index([("inserted_at", 1)], expireAfterSeconds=ttl_s)
+                except Exception:
+                    log.warning("Could not reconcile telemetry TTL index", exc_info=True)
         await alerts.create_index([("room_name", 1), ("ts", -1)])
         await alerts.create_index([("participant_uid", 1), ("ts", -1)])
         await pings.create_index([("room_name", 1), ("ts", -1)])

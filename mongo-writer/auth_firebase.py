@@ -46,6 +46,40 @@ def clean_vehicle_name(raw: object) -> str:
     return val
 
 
+def _allowed_google_oauth_client_ids() -> set[str]:
+    raw = os.environ.get("GOOGLE_OAUTH_CLIENT_IDS", "")
+    return {cid.strip() for cid in raw.split(",") if cid.strip()}
+
+
+def validate_jwt_secret_configuration() -> None:
+    """Valide la robustesse du secret JWT Waykoo au démarrage (fail-fast en mode strict/prod)."""
+    strict_env = os.environ.get("WAYKOO_STRICT_SECRETS", "").strip().lower()
+    docs_disabled = os.environ.get("ENABLE_API_DOCS", "true").strip().lower() in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+    strict_mode = strict_env in {"1", "true", "yes", "on"} or (
+        strict_env == "" and docs_disabled
+    )
+    explicit_jwt = (os.environ.get("WAYKOO_JWT_SECRET") or "").strip()
+    effective = _primary_jwt_secret()
+
+    if effective == "waykoo-dev-secret" or len(effective) < 24:
+        msg = (
+            "WAYKOO_JWT_SECRET est absent, trop court (< 24 caractères) ou utilise la valeur par défaut."
+        )
+        if strict_mode:
+            raise RuntimeError(msg)
+        log.warning(msg)
+    elif not explicit_jwt:
+        msg = "WAYKOO_JWT_SECRET non défini : repli actif sur LIVEKIT_API_SECRET."
+        if strict_mode:
+            raise RuntimeError(msg)
+        log.warning(msg)
+
+
 def _primary_jwt_secret() -> str:
     return (
         (os.environ.get("WAYKOO_JWT_SECRET") or "").strip()
@@ -429,23 +463,38 @@ async def verify_google_or_firebase_id_token(raw_id_token: str) -> dict:
             claims["uid"] = str(uid)
             return claims
     except Exception as fb_err:
-        # Repli sur la vérification directe d'un Google ID Token (Credential Manager) via les certificats publics Google
-        try:
-            from google.auth.transport import requests as google_requests
-            from google.oauth2 import id_token as google_id_token
+        # Repli sur la vérification directe d'un Google ID Token (Credential Manager)
+        # uniquement si GOOGLE_OAUTH_CLIENT_IDS est explicitement configuré (empêche les tokens d'autres apps).
+        allowed_audiences = _allowed_google_oauth_client_ids()
+        if allowed_audiences:
+            try:
+                from google.auth.transport import requests as google_requests
+                from google.oauth2 import id_token as google_id_token
 
-            g_claims = await asyncio.to_thread(
-                google_id_token.verify_oauth2_token,
-                token,
-                google_requests.Request(),
-                clock_skew_in_seconds=30,
-            )
-            sub = g_claims.get("sub") or g_claims.get("uid")
-            if sub:
-                g_claims["uid"] = f"google_{sub}" if not str(sub).startswith("google_") else str(sub)
-                return g_claims
-        except Exception:
-            pass
+                g_claims = await asyncio.to_thread(
+                    google_id_token.verify_oauth2_token,
+                    token,
+                    google_requests.Request(),
+                    audience=None,
+                    clock_skew_in_seconds=30,
+                )
+                aud = str(g_claims.get("aud") or "").strip()
+                if aud not in allowed_audiences:
+                    log.warning(
+                        "Google ID Token rejeté : audience '%s' absente de GOOGLE_OAUTH_CLIENT_IDS",
+                        aud,
+                    )
+                else:
+                    sub = g_claims.get("sub") or g_claims.get("uid")
+                    if sub:
+                        g_claims["uid"] = (
+                            f"google_{sub}"
+                            if not str(sub).startswith("google_")
+                            else str(sub)
+                        )
+                        return g_claims
+            except Exception:
+                pass
         log.warning("Échec de vérification du jeton Google/Firebase : %s", fb_err)
         raise HTTPException(
             status_code=401,

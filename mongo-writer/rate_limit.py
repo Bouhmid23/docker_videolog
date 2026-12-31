@@ -15,12 +15,24 @@ def reset_memory_rate_limits() -> None:
 
 
 def get_client_ip(request: Request) -> str:
-    """Extrait l'IP client réelle en tenant compte de X-Forwarded-For derrière Caddy."""
+    """Extrait l'IP client réelle de façon résistante au spoofing X-Forwarded-For.
+
+    Priorité :
+    1. `X-Real-IP` (écrasé par Nginx avec `$remote_addr`, non forgeable par le client).
+    2. Dernière entrée non vide de `X-Forwarded-For` (ajoutée par le reverse-proxy de confiance,
+       contrairement à la première entrée qui peut être forgée par le client).
+    3. `request.client.host`.
+    """
+    real_ip = (request.headers.get("x-real-ip") or "").strip()
+    if real_ip:
+        return real_ip[:64]
+
     xff = request.headers.get("x-forwarded-for") or ""
     if xff.strip():
-        first_ip = xff.split(",", 1)[0].strip()
-        if first_ip:
-            return first_ip[:64]
+        hops = [part.strip() for part in xff.split(",") if part.strip()]
+        if hops:
+            return hops[-1][:64]
+
     if request.client and request.client.host:
         return str(request.client.host)[:64]
     return "unknown"
