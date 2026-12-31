@@ -137,3 +137,63 @@ async def notify_convoy_participants(
     except Exception as exc:
         log.warning("Notification FCM convoi ignorée suite à une erreur: %s", exc)
         return {"sent": 0, "failed": 0, "invalid_tokens": []}
+
+
+async def notify_club_members(
+    club_doc: dict[str, Any],
+    *,
+    exclude_uid: str | None,
+    title: str,
+    body: str,
+    data: dict[str, Any] | None = None,
+    high_priority: bool = True,
+) -> dict[str, Any]:
+    """Notifie les membres d'un club disposant d'un fcm_token enregistré (sauf l'initiateur) et purge les tokens expirés."""
+    if not is_fcm_enabled():
+        return {"sent": 0, "failed": 0, "invalid_tokens": []}
+
+    raw_members = club_doc.get("members") or []
+    target_uids: list[str] = []
+    seen: set[str] = set()
+    for member in raw_members:
+        uid = member.get("uid") if isinstance(member, dict) else member
+        if isinstance(uid, str):
+            clean_uid = uid.strip()
+            if clean_uid and clean_uid != exclude_uid and clean_uid not in seen:
+                seen.add(clean_uid)
+                target_uids.append(clean_uid)
+
+    if not target_uids:
+        return {"sent": 0, "failed": 0, "invalid_tokens": []}
+
+    try:
+        cursor = db_mod.users_col.find(
+            {"_id": {"$in": target_uids}},
+            {"_id": 1, "fcm_token": 1},
+        )
+        tokens: list[str] = []
+        async for doc in cursor:
+            tok = doc.get("fcm_token")
+            if isinstance(tok, str) and tok.strip():
+                tokens.append(tok.strip())
+
+        if not tokens:
+            return {"sent": 0, "failed": 0, "invalid_tokens": []}
+
+        result = await send_fcm_multicast(
+            tokens,
+            title=title,
+            body=body,
+            data=data,
+            high_priority=high_priority,
+        )
+        invalid_tokens = result.get("invalid_tokens") or []
+        if invalid_tokens:
+            await db_mod.users_col.update_many(
+                {"fcm_token": {"$in": invalid_tokens}},
+                {"$unset": {"fcm_token": ""}},
+            )
+        return result
+    except Exception as exc:
+        log.warning("Notification FCM club ignorée suite à une erreur: %s", exc)
+        return {"sent": 0, "failed": 0, "invalid_tokens": []}

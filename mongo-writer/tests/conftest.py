@@ -57,6 +57,8 @@ async def client(mock_claims):
         "idempotency_keys": mock_db.idempotency_keys,
         "account_deletion_requests": mock_db.account_deletion_requests,
         "pinpoint_media": mock_db.pinpoint_media,
+        "clubs": mock_db.clubs,
+        "roadbooks": mock_db.roadbooks,
     }
     for attr, coll in mapping.items():
         setattr(db_mod, attr, coll)

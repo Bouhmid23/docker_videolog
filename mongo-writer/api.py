@@ -24,6 +24,7 @@ import db as db_mod
 from core_config import LK_KEY, LK_SECRET, LK_URL, REDIS_URL
 from db import ensure_indexes
 from routers import (
+    clubs_roadbooks,
     convoy_rooms,
     legal_pages,
     live_rooms,
@@ -135,6 +136,7 @@ app.add_middleware(
 )
 
 app.include_router(convoy_rooms.router)
+app.include_router(clubs_roadbooks.router)
 app.include_router(pilot.router)
 app.include_router(legal_pages.router)
 app.include_router(live_rooms.router)

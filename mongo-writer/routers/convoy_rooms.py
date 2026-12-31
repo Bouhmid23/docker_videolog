@@ -530,6 +530,9 @@ async def _reconcile_convoy_lifecycle(
         set_fields["alerts_history"] = merged_alerts
 
     await db_mod.rooms.update_one({"room_name": room_name}, {"$set": set_fields})
+    from routers.clubs_roadbooks import clear_club_active_convoy_if_matching
+
+    await clear_club_active_convoy_if_matching(room_doc)
     updated = dict(room_doc)
     updated.update(set_fields)
     return updated
@@ -1472,6 +1475,39 @@ async def purge_pilot_account_data(
     # 5. Anonymisation des convois passés et données partagées (-> « Pilote supprimé »)
     rooms_anonymized = await _anonymize_user_history(uid, anon_uid, display_name)
 
+    # 5b. Nettoyage clubs & roadbooks du pilote supprimé
+    member_clubs = await db_mod.clubs.find({"members.uid": uid}).to_list(length=200)
+    for club_doc in member_clubs:
+        remaining_members = [
+            dict(m)
+            for m in (club_doc.get("members") or [])
+            if isinstance(m, dict) and m.get("uid") != uid
+        ]
+        if not remaining_members:
+            await db_mod.clubs.delete_one({"_id": club_doc["_id"]})
+        else:
+            new_owner = club_doc.get("owner_uid")
+            if new_owner == uid:
+                new_owner = remaining_members[0]["uid"]
+                remaining_members[0]["role"] = "owner"
+            await db_mod.clubs.update_one(
+                {"_id": club_doc["_id"]},
+                {
+                    "$set": {
+                        "owner_uid": new_owner,
+                        "members": remaining_members,
+                        "updated_at": now,
+                    }
+                },
+            )
+    await db_mod.roadbooks.delete_many(
+        {"owner_uid": uid, "is_public": {"$ne": True}, "club_id": None}
+    )
+    await db_mod.roadbooks.update_many(
+        {"owner_uid": uid},
+        {"$set": {"owner_uid": anon_uid, "author_name": DELETED_PILOT_LABEL, "updated_at": now}},
+    )
+
     # 6. Révocation immédiate du jeton courant et de toute session antérieure
     raw_token = credentials.credentials if credentials else None
     current_tv: int | None = None
@@ -1734,6 +1770,25 @@ async def create_convoy_room(
         body.get("cohesion_profile"),
         strict=("cohesion_profile" in body and body.get("cohesion_profile") is not None),
     )
+
+    raw_club_id = body.get("club_id")
+    club_doc: dict[str, Any] | None = None
+    resolved_club_id: str | None = None
+    if isinstance(raw_club_id, str) and raw_club_id.strip():
+        clean_club_id = raw_club_id.strip()
+        club_doc = await db_mod.clubs.find_one(
+            {"$or": [{"_id": clean_club_id}, {"id": clean_club_id}]}
+        )
+        if not club_doc:
+            raise HTTPException(status_code=404, detail="Club introuvable.")
+        club_members = [m for m in (club_doc.get("members") or []) if isinstance(m, dict)]
+        if not any(m.get("uid") == account.uid for m in club_members) and not account.platform_admin:
+            raise HTTPException(
+                status_code=403,
+                detail="Vous devez être membre de ce club pour lancer une sortie club.",
+            )
+        resolved_club_id = str(club_doc.get("id") or club_doc["_id"])
+
     access_code = await _generate_unique_access_code()
     short_ts = int(now.timestamp())
     room_name = f"waykoo-{access_code.lower()}-{short_ts}"
@@ -1772,10 +1827,22 @@ async def create_convoy_room(
         "planned_distance_km": planned_distance_km,
         "checklist": checklist,
         "pinpoints": [],
+        "club_id": resolved_club_id,
         "created_at": now,
         "updated_at": now,
     }
     await db_mod.rooms.insert_one(room_doc)
+
+    if club_doc is not None:
+        from routers.clubs_roadbooks import activate_club_convoy_and_notify
+
+        await activate_club_convoy_and_notify(
+            club_doc=club_doc,
+            room_name=room_name,
+            access_code=access_code,
+            title=title,
+            starter=account,
+        )
 
     lk_token = _issue_livekit_jwt(
         room_name=room_name,
@@ -1812,6 +1879,7 @@ async def create_convoy_room(
         "livekit_url": LK_PUB_URL,
         "livekit_token": lk_token,
         "identity": account.uid,
+        "club_id": resolved_club_id,
         "participants": _serialize_participants(room_doc),
     }
 
@@ -3532,6 +3600,9 @@ async def _leave_convoy_room_internal(
             },
         )
         await _close_livekit_room(room_name, redis_client)
+        from routers.clubs_roadbooks import clear_club_active_convoy_if_matching
+
+        await clear_club_active_convoy_if_matching(room_doc)
         return {
             "room_name": room_name,
             "left": True,
@@ -3647,6 +3718,9 @@ async def end_convoy_room(
         },
     )
     await _close_livekit_room(room_name, getattr(request.app.state, "redis", None))
+    from routers.clubs_roadbooks import clear_club_active_convoy_if_matching
+
+    await clear_club_active_convoy_if_matching(room_doc)
     await notify_convoy_participants(
         room_doc,
         exclude_uid=account.uid,

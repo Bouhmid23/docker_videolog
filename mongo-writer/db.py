@@ -24,6 +24,8 @@ token_revocations = db.token_revocations
 idempotency_keys = db.idempotency_keys
 account_deletion_requests = db.account_deletion_requests
 pinpoint_media = db.pinpoint_media
+clubs = db.clubs
+roadbooks = db.roadbooks
 
 
 async def ensure_indexes() -> None:
@@ -62,6 +64,15 @@ async def ensure_indexes() -> None:
             unique=True,
         )
         await pinpoint_media.create_index("created_by_uid")
+        await clubs.create_index("club_code", unique=True)
+        await clubs.create_index("owner_uid")
+        await clubs.create_index("members.uid")
+        await clubs.create_index("active_room_code", sparse=True)
+        await roadbooks.create_index("owner_uid")
+        await roadbooks.create_index("club_id", sparse=True)
+        await roadbooks.create_index(
+            [("is_public", 1), ("category", 1), ("created_at_ms", -1)]
+        )
         try:
             existing_alert_indexes = await alerts.index_information()
             for idx_name, idx_meta in existing_alert_indexes.items():
