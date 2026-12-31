@@ -1,24 +1,117 @@
-name: Waykoo Infra CI
+name: Waykoo Infra CI/CD
 
 on:
   push:
     branches: [waykoo-infra]
   pull_request:
+    branches: [waykoo-infra]
+  workflow_dispatch:
+
+concurrency:
+  group: waykoo-ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   backend:
+    name: Lint, Tests & Compose Check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: |
+            mongo-writer/requirements-api.txt
+            mongo-writer/requirements-dev.txt
+
       - name: Install backend dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r mongo-writer/requirements-api.txt -r mongo-writer/requirements-dev.txt
           pip install ruff==0.8.6
+
       - name: Lint with ruff
-        run: ruff check mongo-writer/api.py mongo-writer/auth_firebase.py mongo-writer/core_config.py mongo-writer/db.py mongo-writer/storage.py mongo-writer/writer.py mongo-writer/routers telemetry-agent/agent.py
-      - name: Run pytest
+        run: |
+          ruff check \
+            mongo-writer/api.py \
+            mongo-writer/auth_firebase.py \
+            mongo-writer/core_config.py \
+            mongo-writer/db.py \
+            mongo-writer/idempotency.py \
+            mongo-writer/push_fcm.py \
+            mongo-writer/rate_limit.py \
+            mongo-writer/storage.py \
+            mongo-writer/writer.py \
+            mongo-writer/services \
+            mongo-writer/routers \
+            telemetry-agent/agent.py
+
+      - name: Run pytest (API + Telemetry Agent)
         run: pytest mongo-writer/tests telemetry-agent/tests -v
+
+      - name: Validate docker-compose.yml
+        env:
+          LIVEKIT_API_KEY: ci-key
+          LIVEKIT_API_SECRET: ci-secret-placeholder-value-32chars
+          LIVEKIT_PUBLIC_URL: wss://livekit.waykoo.app
+          MONGO_ROOT_USER: ci_root
+          MONGO_ROOT_PASSWORD: ci_root_password
+          MONGO_APP_USER: ci_app
+          MONGO_APP_PASSWORD: ci_app_password
+        run: docker compose --profile proxy --profile osrm config --quiet
+
+  publish-images:
+    name: Build & Push Docker Images (GHCR)
+    needs: backend
+    if: github.event_name == 'push' && github.ref == 'refs/heads/waykoo-infra'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: waykoo-convoy-api
+            context: ./mongo-writer
+            dockerfile: ./mongo-writer/Dockerfile.api
+          - name: waykoo-mongo-writer
+            context: ./mongo-writer
+            dockerfile: ./mongo-writer/Dockerfile
+          - name: waykoo-telemetry-agent
+            context: ./telemetry-agent
+            dockerfile: ./telemetry-agent/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
+          tags: |
+            type=raw,value=latest
+            type=sha,prefix=sha-
+
+      - name: Build and push ${{ matrix.name }}
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

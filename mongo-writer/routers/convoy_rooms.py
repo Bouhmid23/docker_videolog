@@ -3,7 +3,6 @@ import base64
 import binascii
 from datetime import UTC, datetime, timedelta
 import hashlib
-from html import escape as xml_escape
 import json
 import logging
 import math
@@ -43,6 +42,43 @@ from idempotency import (
 from push_fcm import notify_convoy_participants
 from rate_limit import enforce_rate_limit, get_client_ip
 from routers.live_rooms import is_room_joinable
+from services.convoy_geometry import (
+    build_convoy_gpx_xml as _build_convoy_gpx_xml,
+    compute_route_distance_km as _compute_route_distance_km,
+    normalize_planned_route as _normalize_planned_route,
+)
+from services.convoy_normalization import (
+    DELETED_PILOT_LABEL,
+    DESERT_4X4_CHECKLIST_PRESET,
+    QUICK_PING_PRESETS,
+    build_initial_checklist as _build_initial_checklist,
+    ensure_created_at_iso as _ensure_created_at_iso,
+    extract_access_code as _extract_access_code,
+    is_checklist_item_ready as _is_checklist_item_ready,
+    normalize_access_code as _normalize_access_code,
+    normalize_checklist as _normalize_checklist,
+    normalize_cohesion_profile as _normalize_cohesion_profile,
+    normalize_equipment_packs as _normalize_equipment_packs,
+    normalize_garage_vehicles as _normalize_garage_vehicles,
+    normalize_language_code as _normalize_language_code,
+    normalize_sos_source as _normalize_sos_source,
+    parse_iso_or_date as _parse_iso_or_date,
+    resolve_pilot_human_name as _resolve_pilot_human_name,
+    safe_human_name as _safe_human_name,  # noqa: F401 (re-exported for pilot/live_track)
+    sanitize_alert_doc_for_api as _sanitize_alert_doc_for_api,
+    sanitize_alert_text as _sanitize_alert_text,
+    to_iso_utc as _to_iso_utc,
+)
+from services.convoy_summary import (
+    compute_convoy_summary_and_tracks as _svc_compute_convoy_summary_and_tracks,
+    merge_convoy_alerts as _merge_convoy_alerts,
+)
+from services.pinpoint_media import (
+    build_pinpoint_photo_url as _build_pinpoint_photo_url,
+    decode_and_validate_pinpoint_jpeg as _decode_and_validate_pinpoint_jpeg,
+    hydrate_room_pinpoints as _hydrate_room_pinpoints,
+    serialize_pinpoint_dto as _serialize_pinpoint_dto,
+)
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["waykoo-convoy"])
@@ -63,395 +99,10 @@ def _rate_limit_int(env_name: str, default: int) -> int:
         return default
 
 
-ALLOWED_COHESION_PROFILES = ("urban", "touring", "raid")
-DEFAULT_COHESION_PROFILE = "raid"
-ALLOWED_SOS_SOURCES = ("manual", "auto_crash", "inactivity")
-MAX_PINPOINT_PHOTO_BYTES = 150 * 1024  # 150 Ko max après décodage
-MAX_PINPOINT_PHOTO_B64_CHARS = 260_000
-JPEG_SOI_MAGIC = b"\xff\xd8\xff"
-
-
-def _decode_and_validate_pinpoint_jpeg(raw_b64: Any) -> tuple[bytes, str] | None:
-    """Valide un champ optionnel `photo_base64` (JPEG `FF D8 FF`, <= 150 Ko décodé) et renvoie `(bytes, base64_canonique)`."""
-    if raw_b64 is None:
-        return None
-    if not isinstance(raw_b64, str):
-        raise HTTPException(
-            status_code=422,
-            detail="photo_base64 doit être une chaîne Base64.",
-        )
-    cleaned = raw_b64.strip()
-    if not cleaned:
-        return None
-    if len(cleaned) > MAX_PINPOINT_PHOTO_B64_CHARS:
-        raise HTTPException(
-            status_code=422,
-            detail="photo_base64 dépasse la taille maximale autorisée de 150 Ko après décodage.",
-        )
-    if cleaned[:5].lower() == "data:":
-        cleaned = re.sub(r"^data:[^;]+;base64,", "", cleaned, count=1, flags=re.IGNORECASE)
-    cleaned = re.sub(r"\s+", "", cleaned)
-    if not cleaned:
-        return None
-
-    # Tolérer les variantes Base64 URL-safe tout en ré-encodant en RFC 4648 standard
-    std_b64 = cleaned.replace("-", "+").replace("_", "/")
-    rem = len(std_b64) % 4
-    if rem == 1:
-        raise HTTPException(
-            status_code=422,
-            detail="photo_base64 invalide (encodage Base64 corrompu).",
-        )
-    if rem:
-        std_b64 += "=" * (4 - rem)
-
-    try:
-        raw_bytes = base64.b64decode(std_b64, validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise HTTPException(
-            status_code=422,
-            detail="photo_base64 invalide (encodage Base64 corrompu).",
-        ) from exc
-
-    if len(raw_bytes) > MAX_PINPOINT_PHOTO_BYTES:
-        raise HTTPException(
-            status_code=422,
-            detail="photo_base64 dépasse la taille maximale autorisée de 150 Ko après décodage.",
-        )
-    if len(raw_bytes) < 4 or not raw_bytes.startswith(JPEG_SOI_MAGIC):
-        raise HTTPException(
-            status_code=422,
-            detail="photo_base64 doit être une image JPEG valide (en-tête FF D8 FF requis).",
-        )
-
-    canonical_b64 = base64.b64encode(raw_bytes).decode("ascii")
-    return raw_bytes, canonical_b64
-
-
-def _build_pinpoint_photo_url(
-    room_name: str,
-    pin_id: str,
-    request: Request | None = None,
-) -> str:
-    path = f"/v1/convoy/rooms/{room_name}/pinpoints/{pin_id}/photo.jpg"
-    public_base = str(os.environ.get("WAYKOO_PUBLIC_API_URL") or "").strip().rstrip("/")
-    if public_base:
-        return f"{public_base}{path}"
-    if request is not None:
-        fwd_proto = (request.headers.get("x-forwarded-proto") or "").split(",", 1)[0].strip()
-        fwd_host = (
-            request.headers.get("x-forwarded-host")
-            or request.headers.get("host")
-            or ""
-        ).split(",", 1)[0].strip()
-        if fwd_proto and fwd_host:
-            return f"{fwd_proto}://{fwd_host}{path}"
-        base = str(request.base_url).rstrip("/")
-        if base:
-            return f"{base}{path}"
-    return path
-
-
-def _serialize_pinpoint_dto(
-    pin: dict[str, Any],
-    *,
-    room_name: str,
-    photo_b64: str = "",
-    request: Request | None = None,
-) -> dict[str, Any]:
-    out = {k: v for k, v in pin.items() if k != "has_photo"}
-    pin_id = str(out.get("id") or "").strip()
-    resolved_b64 = str(photo_b64 or out.get("photo_base64") or "").strip()
-    raw_url = str(out.get("photo_url") or "").strip()
-    has_photo = bool(resolved_b64 or raw_url or pin.get("has_photo"))
-    if has_photo and not raw_url and room_name and pin_id:
-        raw_url = _build_pinpoint_photo_url(room_name, pin_id, request)
-    out["photo_url"] = raw_url if has_photo else ""
-    out["photo_base64"] = resolved_b64
-    return out
-
-
-async def _hydrate_room_pinpoints(
-    room_doc: dict[str, Any],
-    request: Request | None = None,
-) -> list[dict[str, Any]]:
-    """Hydrate les repères tactiques d'un salon avec `photo_base64` et `photo_url` pour TacticalPinpointDto."""
-    raw_pins = room_doc.get("pinpoints")
-    if not isinstance(raw_pins, list) or not raw_pins:
-        return []
-    room_name = str(room_doc.get("room_name") or "").strip()
-    media_by_pin_id: dict[str, str] = {}
-    if room_name:
-        media_docs = await db_mod.pinpoint_media.find(
-            {"room_name": room_name},
-            {"_id": 0, "pin_id": 1, "photo_base64": 1},
-        ).to_list(length=200)
-        for m in media_docs:
-            if isinstance(m, dict) and m.get("pin_id") and m.get("photo_base64"):
-                media_by_pin_id[str(m["pin_id"])] = str(m["photo_base64"])
-
-    hydrated: list[dict[str, Any]] = []
-    for p in raw_pins:
-        if not isinstance(p, dict):
-            continue
-        pin_id = str(p.get("id") or "").strip()
-        hydrated.append(
-            _serialize_pinpoint_dto(
-                p,
-                room_name=room_name,
-                photo_b64=media_by_pin_id.get(pin_id, ""),
-                request=request,
-            )
-        )
-    return hydrated
-QUICK_PING_PRESETS: dict[str, tuple[str, bool]] = {
-    "all_ok": ("Tout va bien, prêt à rouler.", False),
-    "pause_5": ("Demande une courte pause (5 min).", False),
-    "obstacle_slow": ("Zone cassante / obstacle devant, ralentissez.", True),
-    "sand_strap": ("Enlisé dans le sable, besoin d'un coup de sangle.", True),
-    "fuel_check": ("Demande un point carburant / autonomie.", False),
-    "regroup": ("Regroupons le convoi à vue.", False),
-}
-_TECHNICAL_ID_RE = re.compile(
-    r"(?:\b(?:google|apple|guest|firebase|deleted)_[A-Za-z0-9_.-]{3,}\b|\b\d{6}\.[0-9a-f]{16,40}\.\d{4}\b)",
-    re.IGNORECASE,
-)
-_APPLE_RAW_SUB_RE = re.compile(r"^\d{6}\.[0-9a-f]{16,40}\.\d{4}$", re.IGNORECASE)
-
-
 def _live_track_base_url() -> str:
     raw = os.environ.get("WAYKOO_LIVE_TRACK_BASE_URL", "https://track.waykoo.app/live")
     cleaned = str(raw or "").strip().rstrip("/")
     return cleaned or "https://track.waykoo.app/live"
-
-
-def _normalize_cohesion_profile(raw: Any, *, strict: bool = False) -> str:
-    if raw is None or (isinstance(raw, str) and not raw.strip()):
-        return DEFAULT_COHESION_PROFILE
-    val = str(raw).strip().lower()
-    if val in ALLOWED_COHESION_PROFILES:
-        return val
-    if strict:
-        raise HTTPException(
-            status_code=422,
-            detail="cohesion_profile invalide (valeurs autorisées : urban, touring, raid).",
-        )
-    return DEFAULT_COHESION_PROFILE
-
-
-def _normalize_sos_source(raw: Any) -> str:
-    if raw is None or (isinstance(raw, str) and not raw.strip()):
-        return "manual"
-    val = str(raw).strip().lower()
-    if val in ALLOWED_SOS_SOURCES:
-        return val
-    raise HTTPException(
-        status_code=422,
-        detail="source SOS invalide (valeurs autorisées : manual, auto_crash, inactivity).",
-    )
-
-
-def _is_technical_identifier(value: str | None) -> bool:
-    s = str(value or "").strip()
-    if not s:
-        return True
-    lower = s.lower()
-    if "@" in lower:
-        return True
-    if lower.startswith(("google_", "apple_", "guest_", "firebase_", "deleted_")):
-        return True
-    if _APPLE_RAW_SUB_RE.match(s):
-        return True
-    return False
-
-
-def _safe_human_name(raw_name: Any, fallback: str = "Pilote") -> str:
-    s = str(raw_name or "").strip()
-    if not s or _is_technical_identifier(s):
-        return fallback
-    return s[:64]
-
-
-def _resolve_pilot_human_name(account: Account, room_doc: dict[str, Any]) -> str:
-    vmap = room_doc.get("vehicle_map") if isinstance(room_doc.get("vehicle_map"), dict) else {}
-    v_entry = vmap.get(account.uid) if isinstance(vmap.get(account.uid), dict) else {}
-    for candidate in (v_entry.get("name"), account.display_name):
-        name = _safe_human_name(candidate, fallback="")
-        if name:
-            return name
-    return "Pilote"
-
-
-def _sanitize_alert_text(text: str, *, uid: str | None = None, replacement: str = "Pilote") -> str:
-    cleaned = str(text or "").strip()
-    if uid and len(uid) >= 5:
-        cleaned = cleaned.replace(uid, replacement)
-    cleaned = _TECHNICAL_ID_RE.sub(replacement, cleaned)
-    return cleaned[:200]
-
-
-def _sanitize_alert_doc_for_api(raw: dict[str, Any]) -> dict[str, Any]:
-    item = dict(raw)
-    item.pop("_id", None)
-    item.pop("participant_uid", None)
-    raw_participant = str(item.get("participant") or "").strip()
-    if raw_participant.lower().startswith("deleted_"):
-        item["participant"] = DELETED_PILOT_LABEL
-    elif _is_technical_identifier(raw_participant):
-        item["participant"] = "Pilote"
-    if isinstance(item.get("message"), str):
-        item["message"] = _sanitize_alert_text(
-            item["message"],
-            replacement=item["participant"] or "Pilote",
-        )
-    if item.get("inserted_at") is not None:
-        item["inserted_at"] = _to_iso_utc(item.get("inserted_at")) or str(item.get("inserted_at"))
-    return item
-
-DESERT_4X4_CHECKLIST_PRESET: list[dict[str, str]] = [
-    {"label": "Plaques de désensablage (x2 min.)", "category": "recovery"},
-    {"label": "Sangle kinétique 8T + manilles souples", "category": "recovery"},
-    {"label": "Compresseur d'air 12V & manomètre", "category": "mechanics"},
-    {"label": "Pelle de désensablage & gants", "category": "recovery"},
-    {"label": "Jerrycan d'eau potable (20L / véhicule)", "category": "water_food"},
-    {"label": "Jerrycan carburant de réserve (20L)", "category": "mechanics"},
-    {"label": "Trousse de premiers secours & couverture survie", "category": "safety"},
-    {"label": "Boîtier LoRa Mesh Waykoo / Radio VHF chargée", "category": "navigation"},
-]
-
-DESERT_ROUTE_PRESETS: dict[str, list[dict[str, Any]]] = {
-    "chott_ong_jemel": [
-        {"id": "wp1", "name": "Départ Tozeur", "lat": 33.9197, "lng": 8.1335, "order": 1, "note": "Dégonflage pneus 1.2 bar"},
-        {"id": "wp2", "name": "Traversée Chott El Jerid", "lat": 33.9450, "lng": 8.0420, "order": 2, "note": "Piste saline"},
-        {"id": "wp3", "name": "Dunes d'Ong Jemel", "lat": 33.9942, "lng": 7.8431, "order": 3, "note": "Franchissement cordons"},
-        {"id": "wp4", "name": "Bivouac Mos Espa", "lat": 33.9925, "lng": 7.8422, "order": 4, "note": "Campement coucher de soleil"},
-    ],
-    "douz_ksar_ghilane": [
-        {"id": "wp1", "name": "Porte du Désert Douz", "lat": 33.4663, "lng": 9.0203, "order": 1, "note": "Ravitaillement complet"},
-        {"id": "wp2", "name": "Dunes de Sabria", "lat": 33.3480, "lng": 8.9410, "order": 2, "note": "Zone sable mou"},
-        {"id": "wp3", "name": "Montagne Tembaine", "lat": 32.8931, "lng": 9.1314, "order": 3, "note": "Étape bivouac Erg Oriental"},
-        {"id": "wp4", "name": "Oasis Ksar Ghilane", "lat": 32.9822, "lng": 9.6381, "order": 4, "note": "Arrivée source chaude"},
-    ],
-}
-
-
-def _haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
-    r = 6371.0
-    phi1 = math.radians(lat1)
-    phi2 = math.radians(lat2)
-    dphi = math.radians(lat2 - lat1)
-    dlambda = math.radians(lng2 - lng1)
-    a = (
-        math.sin(dphi / 2.0) ** 2
-        + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2.0) ** 2
-    )
-    return 2.0 * r * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
-
-
-def _normalize_planned_route(raw_route: Any, preset_key: Any = None) -> list[dict[str, Any]]:
-    source = raw_route
-    if (not isinstance(source, list) or not source) and isinstance(preset_key, str):
-        source = DESERT_ROUTE_PRESETS.get(preset_key.strip().lower(), [])
-    if not isinstance(source, list):
-        return []
-    waypoints: list[dict[str, Any]] = []
-    for idx, wp in enumerate(source[:60], start=1):
-        if not isinstance(wp, dict):
-            continue
-        lat = wp.get("lat")
-        lng = wp.get("lng")
-        if not isinstance(lat, (int, float)) or not isinstance(lng, (int, float)):
-            continue
-        name = str(wp.get("name") or f"Étape {idx}").strip()[:80]
-        note = str(wp.get("note") or "").strip()[:160]
-        wp_id = str(wp.get("id") or f"wp_{idx}_{uuid.uuid4().hex[:6]}").strip()[:32]
-        waypoints.append(
-            {
-                "id": wp_id,
-                "name": name,
-                "lat": round(float(lat), 6),
-                "lng": round(float(lng), 6),
-                "order": idx,
-                "is_substep": bool(wp.get("is_substep", False)),
-                "note": note,
-            }
-        )
-    return waypoints
-
-
-def _compute_route_distance_km(waypoints: list[dict[str, Any]]) -> float:
-    if len(waypoints) < 2:
-        return 0.0
-    total = 0.0
-    for i in range(1, len(waypoints)):
-        prev = waypoints[i - 1]
-        curr = waypoints[i]
-        total += _haversine_km(
-            float(prev["lat"]),
-            float(prev["lng"]),
-            float(curr["lat"]),
-            float(curr["lng"]),
-        )
-    return round(total, 2)
-
-
-def _to_iso_utc(raw: Any, fallback: datetime | None = None) -> str | None:
-    """Convertit un datetime, une chaîne ISO ou un epoch en ISO-8601 UTC uniforme (`...Z`)."""
-    dt: datetime | None = None
-    if isinstance(raw, datetime):
-        dt = raw if raw.tzinfo else raw.replace(tzinfo=UTC)
-    elif isinstance(raw, (int, float)) and not isinstance(raw, bool):
-        ts_val = float(raw)
-        if abs(ts_val) > 1e11:
-            ts_val /= 1000.0
-        try:
-            dt = datetime.fromtimestamp(ts_val, UTC)
-        except (OSError, OverflowError, ValueError):
-            dt = None
-    elif isinstance(raw, str) and raw.strip():
-        cleaned = raw.strip()
-        try:
-            if len(cleaned) == 10 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", cleaned):
-                dt = datetime.fromisoformat(f"{cleaned}T08:00:00+00:00")
-            else:
-                dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
-            dt = dt if dt.tzinfo else dt.replace(tzinfo=UTC)
-        except ValueError:
-            dt = None
-    if dt is None and fallback is not None:
-        dt = fallback if fallback.tzinfo else fallback.replace(tzinfo=UTC)
-    if dt is None:
-        return None
-    return dt.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-
-
-def _extract_access_code(room_doc: dict[str, Any]) -> str:
-    code = _normalize_access_code(room_doc.get("access_code"))
-    if len(code) == ACCESS_CODE_LENGTH:
-        return code
-    room_name = str(room_doc.get("room_name") or "").strip()
-    m = re.match(r"^waykoo-([a-z0-9]{6})-\d+$", room_name, flags=re.IGNORECASE)
-    if m:
-        return m.group(1).upper()
-    return code
-
-
-def _ensure_created_at_iso(room_doc: dict[str, Any]) -> str:
-    """Garantit une date `created_at` en ISO-8601 UTC toujours renseignée, même pour les anciens documents."""
-    iso = _to_iso_utc(room_doc.get("created_at"))
-    if iso:
-        return iso
-    room_name = str(room_doc.get("room_name") or "").strip()
-    m = re.search(r"-(\d{9,13})$", room_name)
-    if m:
-        epoch_iso = _to_iso_utc(int(m.group(1)))
-        if epoch_iso:
-            return epoch_iso
-    for key in ("start_date", "scheduled_at", "updated_at", "ended_at"):
-        candidate = _to_iso_utc(room_doc.get(key))
-        if candidate:
-            return candidate
-    return "1970-01-01T00:00:00.000Z"
 
 
 def _is_convoy_finished(room_doc: dict[str, Any], now: datetime | None = None) -> bool:
@@ -569,114 +220,6 @@ def _assert_convoy_editable(room_doc: dict[str, Any]) -> None:
         raise HTTPException(status_code=409, detail="convoy_finished")
 
 
-def _is_checklist_item_ready(item: dict[str, Any]) -> bool:
-    if bool(item.get("checked")):
-        return True
-    checked_by = item.get("checked_by")
-    if isinstance(checked_by, list):
-        return any(isinstance(c, dict) and str(c.get("uid") or "").strip() for c in checked_by)
-    return False
-
-
-def _normalize_checklist(raw_checklist: Any, fallback_created_at: str = "") -> list[dict[str, Any]]:
-    """Normalise la checklist complète pour garantir tous les champs attendus par le client mobile."""
-    if not isinstance(raw_checklist, list):
-        return []
-    normalized: list[dict[str, Any]] = []
-    for idx, raw_item in enumerate(raw_checklist):
-        if not isinstance(raw_item, dict):
-            continue
-        raw_checkers = raw_item.get("checked_by")
-        checked_by: list[dict[str, Any]] = []
-        if isinstance(raw_checkers, list):
-            for checker in raw_checkers:
-                if not isinstance(checker, dict):
-                    continue
-                c_uid = str(checker.get("uid") or "").strip()
-                if not c_uid:
-                    continue
-                checked_by.append(
-                    {
-                        "uid": c_uid,
-                        "name": str(checker.get("name") or c_uid),
-                        "photo_url": str(checker.get("photo_url") or "").strip(),
-                        "checked_at": _to_iso_utc(checker.get("checked_at"))
-                        or fallback_created_at
-                        or "",
-                    }
-                )
-        is_checked = bool(raw_item.get("checked")) or len(checked_by) > 0
-        normalized.append(
-            {
-                "id": str(raw_item.get("id") or f"chk_{idx}"),
-                "label": str(raw_item.get("label") or "").strip(),
-                "category": str(raw_item.get("category") or "custom").strip() or "custom",
-                "checked": is_checked,
-                "checked_by": checked_by,
-                "created_by_uid": str(raw_item.get("created_by_uid") or "").strip(),
-                "created_by_name": str(raw_item.get("created_by_name") or "").strip(),
-                "created_at": _to_iso_utc(raw_item.get("created_at"))
-                or fallback_created_at
-                or "",
-            }
-        )
-    return normalized
-
-
-def _parse_iso_or_date(raw: Any, default_dt: datetime) -> datetime:
-    if isinstance(raw, datetime):
-        return raw if raw.tzinfo else raw.replace(tzinfo=UTC)
-    if isinstance(raw, str) and raw.strip():
-        cleaned = raw.strip()
-        try:
-            if len(cleaned) == 10 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", cleaned):
-                dt = datetime.fromisoformat(f"{cleaned}T08:00:00+00:00")
-            else:
-                dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
-            return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
-        except ValueError:
-            pass
-    return default_dt
-
-
-def _build_initial_checklist(
-    raw_items: Any,
-    use_default_preset: bool,
-    account: Account,
-    now_iso: str,
-) -> list[dict[str, Any]]:
-    source_list: list[dict[str, Any]] = []
-    if isinstance(raw_items, list) and raw_items:
-        for entry in raw_items[:50]:
-            if isinstance(entry, str) and entry.strip():
-                source_list.append({"label": entry.strip()[:120], "category": "custom"})
-            elif isinstance(entry, dict) and str(entry.get("label") or "").strip():
-                source_list.append(
-                    {
-                        "label": str(entry["label"]).strip()[:120],
-                        "category": str(entry.get("category") or "custom").strip()[:32],
-                    }
-                )
-    elif use_default_preset:
-        source_list = list(DESERT_4X4_CHECKLIST_PRESET)
-
-    items: list[dict[str, Any]] = []
-    for entry in source_list:
-        items.append(
-            {
-                "id": f"chk_{uuid.uuid4().hex[:8]}",
-                "label": entry["label"],
-                "category": entry.get("category", "custom"),
-                "created_by_uid": account.uid,
-                "created_by_name": account.display_name,
-                "created_at": now_iso,
-                "checked": False,
-                "checked_by": [],
-            }
-        )
-    return items
-
-
 def clear_join_rate_limits() -> None:
     _join_failures.clear()
 
@@ -700,13 +243,6 @@ def _record_join_failure(uid: str) -> None:
     bucket = [ts for ts in _join_failures.get(uid, []) if (now - ts) < JOIN_RATE_LIMIT_WINDOW_S]
     bucket.append(now)
     _join_failures[uid] = bucket
-
-
-def _normalize_access_code(raw: Any) -> str:
-    if not isinstance(raw, str):
-        return ""
-    cleaned = re.sub(r"[^A-Za-z0-9]", "", raw).upper()
-    return cleaned
 
 
 async def _generate_unique_access_code() -> str:
@@ -937,72 +473,6 @@ async def _remove_livekit_participant(room_name: str, identity: str) -> None:
                 pass
 
 
-def _normalize_garage_vehicles(raw_vehicles: Any, primary_vehicle: str = "") -> list[str]:
-    result: list[str] = []
-    seen: set[str] = set()
-
-    def _add(val: Any) -> None:
-        cleaned = clean_vehicle_name(val)
-        if not cleaned:
-            return
-        key = cleaned.casefold()
-        if key not in seen and len(result) < 10:
-            seen.add(key)
-            result.append(cleaned)
-
-    _add(primary_vehicle)
-    if isinstance(raw_vehicles, list):
-        for entry in raw_vehicles[:20]:
-            _add(entry)
-    return result
-
-
-def _normalize_language_code(raw_lang: Any, default: str = "fr") -> str:
-    if not isinstance(raw_lang, str):
-        return default
-    cleaned = raw_lang.strip().lower()[:12]
-    if re.fullmatch(r"[a-z]{2,3}(?:-[a-z0-9]{2,8})?", cleaned):
-        return cleaned
-    return default
-
-
-def _normalize_equipment_packs(raw_packs: Any) -> list[dict[str, Any]]:
-    if not isinstance(raw_packs, list):
-        return []
-    packs: list[dict[str, Any]] = []
-    for p_idx, raw_pack in enumerate(raw_packs[:25]):
-        if not isinstance(raw_pack, dict):
-            continue
-        name = str(raw_pack.get("name") or "").strip()[:80]
-        if not name:
-            continue
-        pack_id = str(raw_pack.get("id") or f"pack_{p_idx + 1}").strip()[:48]
-        theme = str(raw_pack.get("theme") or "custom").strip()[:32] or "custom"
-        raw_items = raw_pack.get("items") if isinstance(raw_pack.get("items"), list) else []
-        items: list[dict[str, Any]] = []
-        for i_idx, raw_it in enumerate(raw_items[:60]):
-            if isinstance(raw_it, str) and raw_it.strip():
-                items.append(
-                    {
-                        "id": f"item_{i_idx + 1}",
-                        "label": raw_it.strip()[:120],
-                        "category": "custom",
-                        "checked": False,
-                    }
-                )
-            elif isinstance(raw_it, dict) and str(raw_it.get("label") or "").strip():
-                items.append(
-                    {
-                        "id": str(raw_it.get("id") or f"item_{i_idx + 1}").strip()[:48],
-                        "label": str(raw_it["label"]).strip()[:120],
-                        "category": str(raw_it.get("category") or "custom").strip()[:32] or "custom",
-                        "checked": bool(raw_it.get("checked", False)),
-                    }
-                )
-        packs.append({"id": pack_id, "name": name, "theme": theme, "items": items})
-    return packs
-
-
 @router.get("/v1/convoy/me")
 @router.get("/convoy/me", include_in_schema=False)
 async def get_convoy_pilot_profile(account: Account = Depends(current_account)):
@@ -1097,7 +567,6 @@ async def update_convoy_pilot_profile(
     }
 
 
-DELETED_PILOT_LABEL = "Pilote supprimé"
 
 
 def _anonymize_uid_list(raw_list: Any, target_uid: str, anon_uid: str) -> tuple[list[str], bool]:
@@ -3512,115 +2981,6 @@ async def create_convoy_live_share_link(
     }
 
 
-def _merge_convoy_alerts(
-    db_alerts: list[dict[str, Any]],
-    archived_alerts: Any,
-    *,
-    limit: int = 200,
-    keep_internal_uid: bool = False,
-) -> list[dict[str, Any]]:
-    """Fusionne et déduplique les alertes de `db.alerts` et de `room_state.alerts_history`."""
-    merged: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, float]] = set()
-    sources: list[dict[str, Any]] = []
-    for src in (db_alerts or [], archived_alerts or []):
-        if isinstance(src, list):
-            for item in src:
-                if isinstance(item, dict):
-                    sources.append(item)
-
-    for raw in sources:
-        internal_uid = raw.get("participant_uid")
-        item = _sanitize_alert_doc_for_api(raw)
-        if keep_internal_uid and internal_uid:
-            item["participant_uid"] = internal_uid
-        try:
-            ts_val = float(item.get("ts") or 0.0)
-        except (TypeError, ValueError):
-            ts_val = 0.0
-        item["ts"] = ts_val
-        dedup_key = (
-            str(item.get("participant") or ""),
-            str(item.get("type") or ""),
-            round(ts_val, 1),
-        )
-        if dedup_key in seen:
-            continue
-        seen.add(dedup_key)
-        merged.append(item)
-
-    merged.sort(key=lambda a: float(a.get("ts") or 0.0), reverse=True)
-    return merged[:limit]
-
-
-def _point_to_segment_distance_deg(
-    pt: dict[str, Any],
-    start: dict[str, Any],
-    end: dict[str, Any],
-) -> float:
-    px, py = float(pt["lng"]), float(pt["lat"])
-    x1, y1 = float(start["lng"]), float(start["lat"])
-    x2, y2 = float(end["lng"]), float(end["lat"])
-    dx, dy = x2 - x1, y2 - y1
-    if dx == 0.0 and dy == 0.0:
-        return math.hypot(px - x1, py - y1)
-    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy)))
-    proj_x = x1 + t * dx
-    proj_y = y1 + t * dy
-    return math.hypot(px - proj_x, py - proj_y)
-
-
-def _simplify_track_douglas_peucker(
-    pts: list[dict[str, Any]],
-    *,
-    epsilon_deg: float = 0.00015,
-    max_points: int = 250,
-) -> list[dict[str, Any]]:
-    """Simplifie une trace GPS par Douglas-Peucker (itératif) et supprime les timestamps fins pour l'archivage > 90 j."""
-    if not pts:
-        return []
-    n = len(pts)
-    if n <= 2:
-        selected = pts
-    else:
-        keep = [False] * n
-        keep[0] = True
-        keep[n - 1] = True
-        stack: list[tuple[int, int]] = [(0, n - 1)]
-        while stack:
-            start_i, end_i = stack.pop()
-            if end_i - start_i <= 1:
-                continue
-            max_dist = -1.0
-            max_idx = -1
-            for idx in range(start_i + 1, end_i):
-                dist = _point_to_segment_distance_deg(pts[idx], pts[start_i], pts[end_i])
-                if dist > max_dist:
-                    max_dist = dist
-                    max_idx = idx
-            if max_dist > epsilon_deg and max_idx != -1:
-                keep[max_idx] = True
-                stack.append((start_i, max_idx))
-                stack.append((max_idx, end_i))
-        selected = [pts[i] for i in range(n) if keep[i]]
-
-    if len(selected) > max_points:
-        step = max(1, len(selected) // max_points)
-        decimated = selected[::step]
-        if decimated[-1] is not selected[-1]:
-            decimated.append(selected[-1])
-        selected = decimated[:max_points]
-
-    return [
-        {
-            "lat": round(float(p["lat"]), 5),
-            "lng": round(float(p["lng"]), 5),
-            "altitude": round(float(p.get("altitude") or 0.0), 1),
-        }
-        for p in selected
-    ]
-
-
 async def _compute_convoy_summary_and_tracks(
     room_doc: dict[str, Any],
     *,
@@ -3628,191 +2988,14 @@ async def _compute_convoy_summary_and_tracks(
     max_points_per_vehicle: int = 300,
     simplify_for_archive: bool = False,
 ) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]]]:
-    """Calcule les statistiques globales d'un convoi et (optionnellement) les traces GPS réelles par véhicule.
-
-    Lorsque les points bruts de `db.telemetry` ont expiré (TTL 90 jours), préserve automatiquement
-    les statistiques figées (`room_doc["summary"]`) et les traces simplifiées (`room_doc["archived_tracks"]`).
-    """
-    room_name = room_doc["room_name"]
-    cursor = (
-        db_mod.col.find(
-            {"room_name": room_name},
-            {"_id": 0, "participant": 1, "capture_ts": 1, "ts": 1, "telemetry": 1},
-        )
-        .sort("capture_ts", 1)
-        .limit(10_000)
+    """Délègue le calcul de bilan / traces archivées à `services.convoy_summary`."""
+    return await _svc_compute_convoy_summary_and_tracks(
+        room_doc,
+        serialize_participants=_serialize_participants,
+        include_tracks=include_tracks,
+        max_points_per_vehicle=max_points_per_vehicle,
+        simplify_for_archive=simplify_for_archive,
     )
-    raw_docs = await cursor.to_list(length=10_000)
-
-    # Repli transparent après expiration TTL 90 j des points GPS bruts
-    saved_summary = room_doc.get("summary") if isinstance(room_doc.get("summary"), dict) else None
-    saved_archived_tracks = (
-        room_doc.get("archived_tracks")
-        if isinstance(room_doc.get("archived_tracks"), dict)
-        else {}
-    )
-    if not raw_docs and (saved_summary or saved_archived_tracks):
-        checklist = [it for it in (room_doc.get("checklist") or []) if isinstance(it, dict)]
-        checklist_done = sum(1 for it in checklist if _is_checklist_item_ready(it))
-        alerts_count = await db_mod.alerts.count_documents({"room_name": room_name})
-        preserved = dict(saved_summary or {})
-        preserved["checklist_completed_count"] = checklist_done
-        preserved["checklist_total_count"] = len(checklist)
-        preserved["alerts_count"] = max(int(preserved.get("alerts_count") or 0), int(alerts_count))
-        tracks_out = (
-            {str(k): list(v) for k, v in saved_archived_tracks.items() if isinstance(v, list)}
-            if include_tracks
-            else {}
-        )
-        return preserved, tracks_out
-
-    by_vehicle: dict[str, list[dict[str, Any]]] = {}
-    vehicle_max_temp_raw: dict[str, float] = {}
-    vehicle_min_batt_raw: dict[str, float] = {}
-    max_speed = 0.0
-    max_alt: float | None = None
-    min_alt: float | None = None
-
-    for doc in raw_docs:
-        raw_p = str(doc.get("participant") or "").split(":", 1)[0]
-        if not raw_p:
-            continue
-        tele = doc.get("telemetry") if isinstance(doc.get("telemetry"), dict) else {}
-
-        # Mesures OBD-II ELM327 (température liquide refroidissement °C et tension batterie V)
-        raw_temp = tele.get("temp_c")
-        if (
-            isinstance(raw_temp, (int, float))
-            and not isinstance(raw_temp, bool)
-            and math.isfinite(float(raw_temp))
-        ):
-            t_val = float(raw_temp)
-            if -60.0 <= t_val <= 215.0:
-                prev_t = vehicle_max_temp_raw.get(raw_p)
-                if prev_t is None or t_val > prev_t:
-                    vehicle_max_temp_raw[raw_p] = t_val
-
-        raw_batt = tele.get("battery_v")
-        if (
-            isinstance(raw_batt, (int, float))
-            and not isinstance(raw_batt, bool)
-            and math.isfinite(float(raw_batt))
-        ):
-            b_val = float(raw_batt)
-            if 1.0 <= b_val <= 25.4:
-                prev_b = vehicle_min_batt_raw.get(raw_p)
-                if prev_b is None or b_val < prev_b:
-                    vehicle_min_batt_raw[raw_p] = b_val
-
-        gps = tele.get("gps") if isinstance(tele.get("gps"), dict) else {}
-        lat = gps.get("lat")
-        lng = gps.get("lng")
-        if not isinstance(lat, (int, float)) or not isinstance(lng, (int, float)):
-            continue
-        speed = float(tele.get("speed") or 0.0)
-        alt = float(gps.get("altitude") or 0.0)
-        if speed > max_speed:
-            max_speed = speed
-        if max_alt is None or alt > max_alt:
-            max_alt = alt
-        if min_alt is None or alt < min_alt:
-            min_alt = alt
-
-        by_vehicle.setdefault(raw_p, []).append(
-            {
-                "lat": round(float(lat), 6),
-                "lng": round(float(lng), 6),
-                "altitude": round(alt, 1),
-                "speed": round(speed, 1),
-                "transport": str(tele.get("transport") or "4g"),
-                "sos": bool(tele.get("sos")),
-                "ts": float(doc.get("capture_ts") or doc.get("ts") or 0.0),
-            }
-        )
-
-    vehicle_distances: dict[str, float] = {}
-    sampled_tracks: dict[str, list[dict[str, Any]]] = {}
-    for uid, pts in by_vehicle.items():
-        dist = 0.0
-        for i in range(1, len(pts)):
-            d = _haversine_km(
-                pts[i - 1]["lat"],
-                pts[i - 1]["lng"],
-                pts[i]["lat"],
-                pts[i]["lng"],
-            )
-            # Ignorer les sauts GPS aberrants (> 25 km entre deux points consécutifs)
-            if d <= 25.0:
-                dist += d
-        vehicle_distances[uid] = round(dist, 2)
-        if include_tracks:
-            if simplify_for_archive:
-                sampled_tracks[uid] = _simplify_track_douglas_peucker(
-                    pts,
-                    max_points=min(250, max_points_per_vehicle),
-                )
-            elif len(pts) <= max_points_per_vehicle:
-                sampled_tracks[uid] = pts
-            else:
-                step = max(1, len(pts) // max_points_per_vehicle)
-                sampled = pts[::step]
-                if sampled[-1] != pts[-1]:
-                    sampled.append(pts[-1])
-                sampled_tracks[uid] = sampled
-
-    actual_distance_km = round(max(vehicle_distances.values(), default=0.0), 2)
-    alerts_count = await db_mod.alerts.count_documents({"room_name": room_name})
-    checklist = [it for it in (room_doc.get("checklist") or []) if isinstance(it, dict)]
-    checklist_done = sum(1 for it in checklist if _is_checklist_item_ready(it))
-    hist_participants = _serialize_participants(room_doc, use_history=True)
-    planned_route = list(room_doc.get("planned_route") or [])
-
-    summary: dict[str, Any] = {
-        "total_participants": len(hist_participants),
-        "total_telemetry_points": len(raw_docs),
-        "planned_distance_km": float(
-            room_doc.get("planned_distance_km")
-            or _compute_route_distance_km(planned_route)
-        ),
-        "actual_distance_km": actual_distance_km,
-        "vehicle_distances_km": vehicle_distances,
-        "max_speed_kmh": round(max_speed, 1),
-        "max_altitude_m": round(max_alt, 1) if max_alt is not None else 0.0,
-        "min_altitude_m": round(min_alt, 1) if min_alt is not None else 0.0,
-        "checklist_completed_count": checklist_done,
-        "checklist_total_count": len(checklist),
-        "alerts_count": int(alerts_count),
-    }
-
-    vehicle_max_engine_temp_c: dict[str, int | float] = {
-        uid: (int(round(val)) if abs(val - round(val)) < 1e-6 else round(val, 1))
-        for uid, val in vehicle_max_temp_raw.items()
-    }
-    vehicle_min_battery_v: dict[str, float] = {
-        uid: round(val, 2)
-        for uid, val in vehicle_min_batt_raw.items()
-    }
-    if vehicle_max_engine_temp_c:
-        summary["vehicle_max_engine_temp_c"] = vehicle_max_engine_temp_c
-        summary["max_engine_temp_c"] = max(vehicle_max_engine_temp_c.values())
-    if vehicle_min_battery_v:
-        summary["vehicle_min_battery_v"] = vehicle_min_battery_v
-        summary["min_battery_v"] = min(vehicle_min_battery_v.values())
-    obd_uids = sorted(set(vehicle_max_engine_temp_c) | set(vehicle_min_battery_v))
-    if obd_uids:
-        vehicle_obd: dict[str, dict[str, int | float]] = {}
-        for uid in obd_uids:
-            obd_entry: dict[str, int | float] = {}
-            if uid in vehicle_max_engine_temp_c:
-                obd_entry["max_engine_temp_c"] = vehicle_max_engine_temp_c[uid]
-            if uid in vehicle_min_battery_v:
-                obd_entry["min_battery_v"] = vehicle_min_battery_v[uid]
-            if obd_entry:
-                vehicle_obd[uid] = obd_entry
-        if vehicle_obd:
-            summary["vehicle_obd"] = vehicle_obd
-
-    return summary, sampled_tracks
 
 
 async def _leave_convoy_room_internal(
@@ -4268,56 +3451,11 @@ async def export_convoy_room_gpx(
         include_tracks=True,
         max_points_per_vehicle=2000,
     )
-    title = xml_escape(str(room_doc.get("title") or room_doc["room_name"]))
-    code = xml_escape(str(room_doc.get("access_code") or "WAYKOO"))
-    participants_by_uid = {
-        p["uid"]: p for p in _serialize_participants(room_doc, use_history=True)
-    }
-
-    lines = [
-        '<?xml version="1.0" encoding="UTF-8"?>',
-        '<gpx version="1.1" creator="Waykoo 4x4 Expedition" xmlns="http://www.topografix.com/GPX/1/1">',
-        f"  <metadata><name>{title} ({code})</name></metadata>",
-    ]
-
-    for pin in room_doc.get("pinpoints") or []:
-        if not isinstance(pin, dict):
-            continue
-        p_lat = pin.get("lat")
-        p_lng = pin.get("lng")
-        if isinstance(p_lat, (int, float)) and isinstance(p_lng, (int, float)):
-            p_name = xml_escape(str(pin.get("label") or pin.get("kind") or "Repère"))
-            p_type = xml_escape(str(pin.get("kind") or "waypoint"))
-            lines.append(
-                f'  <wpt lat="{p_lat:.6f}" lon="{p_lng:.6f}"><name>{p_name}</name><type>{p_type}</type></wpt>'
-            )
-
-    planned_route = list(room_doc.get("planned_route") or [])
-    if planned_route:
-        lines.append(f"  <rte><name>Tracé prévu — {title}</name>")
-        for wp in planned_route:
-            w_name = xml_escape(str(wp.get("name") or "Étape"))
-            lines.append(
-                f'    <rtept lat="{float(wp["lat"]):.6f}" lon="{float(wp["lng"]):.6f}"><name>{w_name}</name></rtept>'
-            )
-        lines.append("  </rte>")
-
-    for uid, pts in recorded_tracks.items():
-        p_info = participants_by_uid.get(uid) or {}
-        trk_name = xml_escape(
-            f"{p_info.get('slot', '')} {p_info.get('name', uid)} ({p_info.get('vehicle_name', '4x4')})".strip()
-        )
-        lines.append(f"  <trk><name>{trk_name}</name><trkseg>")
-        for pt in pts:
-            ele = float(pt.get("altitude") or 0.0)
-            lines.append(
-                f'    <trkpt lat="{float(pt["lat"]):.6f}" lon="{float(pt["lng"]):.6f}"><ele>{ele:.1f}</ele></trkpt>'
-            )
-        lines.append("  </trkseg></trk>")
-
-    lines.append("</gpx>")
-    gpx_xml = "\n".join(lines)
-    filename = f"waykoo-{code.lower()}.gpx"
+    gpx_xml, filename = _build_convoy_gpx_xml(
+        room_doc,
+        recorded_tracks,
+        _serialize_participants(room_doc, use_history=True),
+    )
     return Response(
         content=gpx_xml,
         media_type="application/gpx+xml",
